@@ -94,7 +94,11 @@ public:
     coords_map[location] = std::move(coords);
   }
 
-  void setGridDataSource(GridDataSource* source_in) { source = source_in; }
+  void setGridDataSource(GridDataSource* source_in) {
+    source = source_in;
+    // Read the flags of the new source (Mesh::isUnstructured caches them)
+    is_unstructured.reset();
+  }
 
   // Use this if the FakeMesh needs x- and y-boundaries
   void createBoundaries() {
