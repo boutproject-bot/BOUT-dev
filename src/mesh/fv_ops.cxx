@@ -706,26 +706,26 @@ Div_a_Grad_perp_FCI_structured::create(Mesh* mesh, BoutReal rho_s0) {
     }
     output_warn.write("\tPreformance Warning: DIV_A_GRAD_PERP needs to be re-created!\n");
   }
-  auto dagp = std::make_shared<Div_a_Grad_perp_FCI_structured>(mesh);
+  auto dagp = std::make_shared<Div_a_Grad_perp_FCI_structured>(*mesh);
   dagp->volume /= rho_s0 * rho_s0;
   Div_a_Grad_perp_FCI_structured::op_cache[mesh] = dagp;
   return dagp;
 }
 
-Div_a_Grad_perp_FCI_structured::Div_a_Grad_perp_FCI_structured(Mesh* mesh)
-    : fac_XX(mesh), fac_XZ(mesh), fac_ZX(mesh), fac_ZZ(mesh), volume(mesh) {
-  ASSERT0(mesh->get(fac_XX, "dagp_fv_XX", 0.0, false) == 0);
-  ASSERT0(mesh->get(fac_XZ, "dagp_fv_XZ", 0.0, false) == 0);
-  ASSERT0(mesh->get(fac_ZX, "dagp_fv_ZX", 0.0, false) == 0);
-  ASSERT0(mesh->get(fac_ZZ, "dagp_fv_ZZ", 0.0, false) == 0);
+Div_a_Grad_perp_FCI_structured::Div_a_Grad_perp_FCI_structured(Mesh& mesh)
+    : fac_XX(&mesh), fac_XZ(&mesh), fac_ZX(&mesh), fac_ZZ(&mesh), volume(&mesh) {
+  ASSERT0(mesh.get(fac_XX, "dagp_fv_XX", 0.0, false) == 0);
+  ASSERT0(mesh.get(fac_XZ, "dagp_fv_XZ", 0.0, false) == 0);
+  ASSERT0(mesh.get(fac_ZX, "dagp_fv_ZX", 0.0, false) == 0);
+  ASSERT0(mesh.get(fac_ZZ, "dagp_fv_ZZ", 0.0, false) == 0);
   ASSERT0(volume.hasParallelSlices() == false);
-  ASSERT0(mesh->get(volume, "dagp_fv_volume", 0.0, false) == 0);
+  ASSERT0(mesh.get(volume, "dagp_fv_volume", 0.0, false) == 0);
   ASSERT0(volume.hasParallelSlices() == false);
   volume.setRegion("RGN_NOBNDRY");
-  if (!mesh->hasRegion3D("RGN_dapg_fv_xbndry")) {
-    mesh->addRegion("RGN_dapg_fv_xbndry",
-                    Region<>(mesh->xstart - 1, mesh->xstart - 1, mesh->ystart, mesh->yend,
-                             mesh->zstart, mesh->zend, mesh->LocalNy, mesh->LocalNz));
+  if (!mesh.hasRegion3D("RGN_dapg_fv_xbndry")) {
+    mesh.addRegion("RGN_dapg_fv_xbndry",
+                   Region<>(mesh.xstart - 1, mesh.xstart - 1, mesh.ystart, mesh.yend,
+                            mesh.zstart, mesh.zend, mesh.LocalNy, mesh.LocalNz));
   }
 }
 

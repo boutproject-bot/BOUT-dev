@@ -207,6 +207,7 @@ Field3D Div_a_Grad_perp_limit(const Field3D& a, const Field3D& g, const Field3D&
 
 class Div_a_Grad_perp_FCI {
 public:
+  virtual ~Div_a_Grad_perp_FCI() = default;
   virtual Field3D operator()(const Field3D& a, const Field3D& f, Field3D& low_xlow,
                              Field3D& flow_zlow, bool upwinding) const = 0;
   virtual Field3D operator()(const Field3D& a, const Field3D& f,
@@ -220,7 +221,7 @@ public:
   Field3D operator()(const Field3D& a, const Field3D& f, Field3D& low_xlow,
                      Field3D& flow_zlow, bool upwinding) const override;
   Field3D operator()(const Field3D& a, const Field3D& f, bool upwinding) const override;
-  Div_a_Grad_perp_FCI_structured(Mesh* mesh);
+  Div_a_Grad_perp_FCI_structured(Mesh& mesh);
 
   static std::shared_ptr<Div_a_Grad_perp_FCI> create(Mesh* mesh, BoutReal rho_s0);
 
