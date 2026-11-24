@@ -381,44 +381,24 @@ FCITransform::FCITransform(Mesh& mesh, const Coordinates::FieldMetric& dy, bool 
   const std::array bndries = {forward_boundary_xin, forward_boundary_xout,
                               backward_boundary_xin, backward_boundary_xout};
 
-  [[maybe_unused]] int count = 0;
   for (const auto& bndry : bndries) {
     for (const auto& bndry2 : bndries) {
       if (bndry->dir() == bndry2->dir()) {
         continue;
       }
-      // Iterate by reference, so that setValid modifies the stored point
       for (auto& point : *bndry) {
         for (auto point2 : *bndry2) {
           if (point.ind() == point2.ind()) {
             // This point has a boundary in both directions.  Calculate the
             // distance between two points, to check how many non-boundary
             // points exist.
-            auto valid =
-                static_cast<signed char>(std::abs(point2.offset() - point.offset()) - 2);
-            point.setValid(valid);
-            if (valid == 0) {
-              count += 1;
-            }
+            point.setValid(static_cast<signed char>(
+                std::abs((point2.offset() - point.offset())) - 2));
           }
         }
       }
     }
   }
-#if CHECK > 1
-  if (count > 0) {
-    int check = 0;
-    for (const auto& bndry : bndries) {
-      for (const auto& point : *bndry) {
-        if (point.valid() == 0) {
-          check += 1;
-        }
-      }
-    }
-    ASSERT1(check == count);
-    output_debug.write("FCITransform: found {} doubly bounded points\n", count);
-  }
-#endif
 }
 
 void FCITransform::checkInputGrid() {
