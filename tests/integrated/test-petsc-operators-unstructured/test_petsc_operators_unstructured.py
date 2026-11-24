@@ -37,7 +37,7 @@
 #   k2_version, a perturbed weight (not conservative) and a column outside
 #   the leg range;
 # * the K2 results with the nodes split between 2 ranks (NXPE = 2) are those
-#   on 1 rank;
+#   on 1 rank, on the straight and on the tilted grid;
 # * normalised metric (length_normalisation = L: g_ij / L^2, J / L^3, as
 #   Hermes-3 does on FCI grids): the K2 weights in the grid file contain
 #   1/dl of the unnormalised metric and must be converted to the mesh
@@ -324,9 +324,9 @@ K2_OUTPUTS = (
 )
 
 
-def check_k2_decomposition(reference):
+def check_k2_decomposition(grid, reference, path):
     """K2 with the nodes split between 2 ranks (NXPE = 2) as on 1 rank"""
-    path = run(2, "NXPE=2 NYPE=1", "data_k2_nxpe2")
+    path = run(2, f"NXPE=2 NYPE=1 mesh:file={grid}", path)
 
     def get(name, p):
         return collect(name, path=p, info=False, xguards=False, yguards=False)
@@ -361,11 +361,15 @@ def test_petsc_operators_unstructured():
                 nproc, f"{args} mesh:file=grid_tilted.fci.nc", f"data_tilted_np{nproc}"
             )
             failures += [f"tilted {nproc} rank(s): {f}" for f in check_k2(path, True)]
+        # K2 rows couple nodes on different ranks on the tilted grid
+        failures += check_k2_decomposition(
+            "grid_tilted.fci.nc", "data_tilted_np1", "data_k2_tilted_nxpe2"
+        )
     else:
         failures += k2_unavailable("grid_tilted.fci.nc")
     failures += check_missing_k2("grid.fci.nc")
     if k2_straight:
-        failures += check_k2_decomposition("data_np1")
+        failures += check_k2_decomposition("grid.fci.nc", "data_np1", "data_k2_nxpe2")
         failures += check_broken_k2("grid.fci.nc")
     for grid, ok, ref in (
         ("grid.fci.nc", k2_straight, "data_np2"),
