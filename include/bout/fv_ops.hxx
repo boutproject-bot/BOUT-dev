@@ -266,7 +266,7 @@ public:
                      Field3D& flow_zlow, bool upwinding) const override;
   Field3D operator()(const Field3D& a, const Field3D& f, bool upwinding) const override;
   Div_a_Grad_perp_FCI_unstructured(Mesh* mesh, BoutReal rho_s0);
-  ~Div_a_Grad_perp_FCI_unstructured();
+  ~Div_a_Grad_perp_FCI_unstructured() override;
 
   static std::shared_ptr<Div_a_Grad_perp_FCI> create(Mesh* mesh, BoutReal rho_s0);
 
