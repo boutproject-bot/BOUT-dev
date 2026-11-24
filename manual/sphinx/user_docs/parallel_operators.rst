@@ -291,8 +291,8 @@ If the grid file contains the matrices ``k2_forward_*`` and
 ``k2_backward_*`` (written by zoidberg, by default for unstructured grids
 whose unknowns are the dual-cell centroids),
 ``Parallel::Div_minus_k2`` and ``Div_plus_k2`` hold a flux-reconstructed
-conservative divergence that replaces ``Div_minus`` / ``Div_plus``
-(``hasK2()``, ``Div_par_K_Grad_par_k2``, ``Div_par_Grad_par_k2``). Their
+conservative divergence, used instead of ``Div_minus`` / ``Div_plus`` by
+``Div_par_K_Grad_par_k2`` and ``Div_par_Grad_par_k2`` (``hasK2()``). Their
 consistency with the grid is checked when they are read.
 
 ``PetscOperators::Cache::get(mesh)`` and ``Cache::getParallel(mesh)`` assemble
@@ -300,7 +300,8 @@ the operators of a mesh once and return shared pointers. The entries are
 released when the mesh is destroyed and in ``BoutFinalise`` before
 ``PetscFinalize``; a caller must not keep its own copy beyond that.
 
-On unstructured grids the cell volume is ``dy * dagp_us_volume`` (the
+On unstructured grids whose grid file has ``dagp_us_volume`` the cell volume
+is ``dy * dagp_us_volume`` (the
 poloidal dual-cell area from the grid file, times R on cylindrical grids)
 instead of ``J dx dy dz``. The
 precomputed interpolation (``computeYup`` / ``computeYdown``) sets the

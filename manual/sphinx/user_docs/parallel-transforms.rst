@@ -271,12 +271,13 @@ In brief:
   Because ``MXG`` guard cells are exchanged
   between processors, ``NXPE > 1`` needs at least ``MXG`` evolving nodes
   per processor: the automatic processor split respects this, and an
-  explicit ``NXPE`` that violates it stops at start-up with the largest
-  allowed value.
+  explicit ``NXPE`` that violates it stops at start-up and names an upper
+  bound for ``NXPE``.
 
 Because x and z are index coordinates, input expressions should use the
-grid geometry instead (an expression in x or z stops with an error unless
-``input:allow_index_coordinates = true``), for example
+grid geometry instead (an expression in x or z for a field stops with an
+error unless ``input:allow_index_coordinates = true``; in boundary-condition
+values it only gives a warning), for example
 
 .. code-block:: cfg
 
