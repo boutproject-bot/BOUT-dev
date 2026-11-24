@@ -8,6 +8,7 @@
 #include "fake_mesh_fixture.hxx"
 
 #include <memory>
+#include <tuple>
 
 // The unit tests use the global mesh
 using namespace bout::globals;
@@ -25,16 +26,18 @@ TEST(ParallelBoundaryOpIsNumberTest, IsNumber) {
 }
 
 /// Two parallel boundary regions with the same label (as FCI_forward for
-/// the inner and the outer boundary), one point each
-class ParallelBoundaryOpTest : public FakeMeshFixture {
+/// the inner and the outer boundary), one point each, in different cells
+/// (xstart = 1, xend = 3)
+class ParallelBoundaryOpTest : public FakeMeshFixture_tmpl<5, 5, 7> {
 public:
   ParallelBoundaryOpTest() {
-    for (const auto& [location, ix] : {std::pair{BNDRY_PAR_FWD_XIN, mesh->xstart},
-                                       std::pair{BNDRY_PAR_FWD_XOUT, mesh->xend}}) {
+    for (const auto& [location, type, ix] :
+         {std::tuple{BNDRY_PAR_FWD_XIN, BoundaryParType::xin_fwd, mesh->xstart},
+          std::tuple{BNDRY_PAR_FWD_XOUT, BoundaryParType::xout_fwd, mesh->xend}}) {
       auto region =
           std::make_shared<BoundaryRegionFCI>("FCI_forward", location, +1, mesh);
       region->add_point(ix, iy, 0, ix, iy + 0.5, 0, 0.5, 1, +1);
-      mesh->addBoundaryPar(region, BoundaryParType::fwd);
+      mesh->addBoundaryPar(region, type);
     }
   }
 
