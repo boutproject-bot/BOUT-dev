@@ -33,6 +33,11 @@
 #   boundary legs as in the support operator (same integral);
 # * on a grid without the K2 matrices, both entry points throw an error that
 #   names the missing matrices;
+# * grids with broken K2 matrices stop with their own errors: an unsupported
+#   k2_version, a perturbed weight (not conservative) and a column outside
+#   the leg range;
+# * the K2 results with the nodes split between 2 ranks (NXPE = 2) are those
+#   on 1 rank;
 # * normalised metric (length_normalisation = L: g_ij / L^2, J / L^3, as
 #   Hermes-3 does on FCI grids): the K2 weights in the grid file contain
 #   1/dl of the unnormalised metric and must be converted to the mesh
@@ -56,7 +61,7 @@ import subprocess
 
 import numpy as np
 from boutdata.collect import collect
-from boututils.run_wrapper import build_and_log, launch_safe
+from boututils.run_wrapper import build_and_log, launch, launch_safe
 from netCDF4 import Dataset
 from zoidberg.field import Slab
 from zoidberg.unstructured import (
@@ -264,6 +269,79 @@ def check_missing_k2(grid):
     return report(path, {"K2 missing matrices: clear errors (2 expected)": 2 - errors})
 
 
+def check_broken_k2(grid):
+    """Grids with broken K2 matrices: each run stops with its own error"""
+
+    def version(ds):
+        ds["k2_version"].assignValue(99)
+
+    def weight(ds):
+        # A weight in the column of an interior leg: not conservative
+        interior = ds["forward_leg_interior_number"][:]
+        columns = ds["k2_forward_columns"][:]
+        entry = np.flatnonzero(np.isin(columns, interior[interior >= 0]))[0]
+        ds["k2_forward_weights"][entry] += 1.0
+
+    def column(ds):
+        ds["k2_forward_columns"][0] = int(ds["n_forward_legs"][...])
+
+    cases = {
+        "version": (version, "K2 matrices of version 99 in the grid file"),
+        "weight": (
+            weight,
+            "The K2 divergence matrices of the grid file are not conservative",
+        ),
+        "column": (column, "k2_forward_columns: leg index"),
+    }
+    checks = {}
+    for name, (modify, message) in cases.items():
+        broken = f"grid_k2_{name}.fci.nc"
+        shutil.copy(grid, broken)
+        with Dataset(broken, "a") as ds:
+            modify(ds)
+        path = f"data_k2_{name}"
+        pathlib.Path(path).mkdir(exist_ok=True)
+        shutil.copy("data/BOUT.inp", path)
+        status, out = launch(
+            f"./test_petsc_operators_unstructured -d {path} NYPE=1 mesh:file={broken}",
+            nproc=1,
+            pipe=True,
+        )
+        pathlib.Path(path, "run.log").write_text(out)
+        checks[f"K2 broken {name}: stops with '{message}'"] = (
+            0.0 if status != 0 and message in out else 1.0
+        )
+    return report("broken K2 grids", checks)
+
+
+# K2 outputs that must not depend on the domain decomposition
+K2_OUTPUTS = (
+    "k2_div_bndry",
+    "k2_div_nobndry",
+    "k2_laplace_par",
+    "k2_div_variable",
+    "k2_div_variable_bndry",
+)
+
+
+def check_k2_decomposition(reference):
+    """K2 with the nodes split between 2 ranks (NXPE = 2) as on 1 rank"""
+    path = run(2, "NXPE=2 NYPE=1", "data_k2_nxpe2")
+
+    def get(name, p):
+        return collect(name, path=p, info=False, xguards=False, yguards=False)
+
+    # Relative to the scale of the divergence (some results vanish)
+    scale = 1.0 / get("dl", reference).min()
+    checks = {}
+    for name in K2_OUTPUTS:
+        a = get(name, reference)
+        checks[f"K2 NXPE = 2: {name} = 1 rank result"] = np.max(
+            np.abs(get(name, path) - a)
+        ) / max(np.max(np.abs(a)), scale)
+    return report(path, checks, tolerance=1e-12)
+
+
 def test_petsc_operators_unstructured():
     k2_straight = make_grid("grid.fci.nc", 0.0, "petsc_slab")
     k2_tilted = make_grid("grid_tilted.fci.nc", 0.3, "petsc_slab_tilted")
@@ -286,6 +364,9 @@ def test_petsc_operators_unstructured():
     else:
         failures += k2_unavailable("grid_tilted.fci.nc")
     failures += check_missing_k2("grid.fci.nc")
+    if k2_straight:
+        failures += check_k2_decomposition("data_np1")
+        failures += check_broken_k2("grid.fci.nc")
     for grid, ok, ref in (
         ("grid.fci.nc", k2_straight, "data_np2"),
         ("grid_tilted.fci.nc", k2_tilted, "data_tilted_np2"),
