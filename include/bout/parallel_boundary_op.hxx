@@ -18,6 +18,8 @@
 //////////////////////////////////////////////////
 // Base class
 
+namespace bout {
+namespace utils {
 /// True if the whole of @p s (apart from surrounding white space) is a number
 inline bool isNumber(const std::string& s) {
   std::stringstream ss(s);
@@ -29,6 +31,8 @@ inline bool isNumber(const std::string& s) {
   ss >> std::ws;
   return ss.eof();
 }
+} // namespace utils
+} // namespace bout
 
 class BoundaryOpPar : public BoundaryOpBase {
 public:
@@ -141,7 +145,7 @@ public:
     if (!args.empty()) {
       // A constant only if the whole argument is a number (stringToReal
       // would read "10" from "10 * y" without an error)
-      if (isNumber(args.front())) {
+      if (bout::utils::isNumber(args.front())) {
         real_value = stringToReal(args.front());
         return new T(region, real_value);
       }
@@ -157,7 +161,7 @@ public:
     if (!args.empty()) {
       // A constant only if the whole argument is a number (stringToReal
       // would read "10" from "10 * y" without an error)
-      if (isNumber(args.front())) {
+      if (bout::utils::isNumber(args.front())) {
         real_value = stringToReal(args.front());
         return new T(region, real_value);
       }
@@ -177,7 +181,7 @@ public:
     if (!args.empty()) {
       // A constant only if the whole argument is a number (stringToReal
       // would read "10" from "10 * y" without an error)
-      if (isNumber(args.front())) {
+      if (bout::utils::isNumber(args.front())) {
         real_value = stringToReal(args.front());
         return new T(region, real_value);
       }
@@ -197,7 +201,7 @@ public:
     if (!args.empty()) {
       // A constant only if the whole argument is a number (stringToReal
       // would read "10" from "10 * y" without an error)
-      if (isNumber(args.front())) {
+      if (bout::utils::isNumber(args.front())) {
         real_value = stringToReal(args.front());
         return new T(region, real_value);
       }
