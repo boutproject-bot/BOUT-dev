@@ -273,6 +273,38 @@ In practice:
 - Use this page when you need the PETSc/FCI operator construction explicitly
 
 
+Boundary fluxes, K2 and the operator cache
+------------------------------------------
+
+``Parallel::Div_par_K_Grad_par(K, f, bndry_flux)`` and ``Div_par_Grad_par``
+evaluate the half-step fluxes on each leg. A leg that ends on a parallel
+boundary appears in only one of the two half-operators, so it is weighted 2
+there: with ``bndry_flux = true`` (the default) the full flux through the
+boundary face enters, with ``bndry_flux = false`` it is set to zero (for
+models whose sheath boundary condition removes it separately). Before this
+weighting the boundary flux entered with half its value, so results with a
+non-zero gradient at parallel boundaries differ from those of earlier
+versions.
+
+If the grid file contains the matrices ``k2_forward_*`` and
+``k2_backward_*`` (written by zoidberg for unstructured grids),
+``Parallel::Div_minus_k2`` and ``Div_plus_k2`` hold a flux-reconstructed
+conservative divergence that replaces ``Div_minus`` / ``Div_plus``
+(``hasK2()``, ``Div_par_K_Grad_par_k2``, ``Div_par_Grad_par_k2``). Their
+consistency with the grid is checked when they are read.
+
+``PetscOperators::Cache::get(mesh)`` and ``Cache::getParallel(mesh)`` assemble
+the operators of a mesh once and return shared pointers. The entries are
+released when the mesh is destroyed and in ``BoutFinalise`` before
+``PetscFinalize``; a caller must not keep its own copy beyond that.
+
+On unstructured grids the cell volume is ``dy * dagp_us_volume`` (the
+poloidal dual-cell area from the grid file) instead of ``J dx dy dz``. The
+precomputed interpolation (``computeYup`` / ``computeYdown``) sets the
+parallel slices to 0 at points without an interior leg; the parallel
+boundary conditions then set these points.
+
+
 Performance and limitations
 ---------------------------
 
