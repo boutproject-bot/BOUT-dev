@@ -352,12 +352,17 @@ int Mesh::get(Vector3D& var, const std::string& name, BoutReal def, bool communi
 bool Mesh::isDataSourceGridFile() const { return source != nullptr and source->is_file; }
 
 bool Mesh::isUnstructured() {
-  if (sourceHasVar("unstructured")) {
+  if (!is_unstructured.has_value()) {
+    if (source == nullptr) {
+      return false;
+    }
     int unstructured{0};
-    get(unstructured, "unstructured", 0);
-    return unstructured != 0;
+    if (sourceHasVar("unstructured")) {
+      get(unstructured, "unstructured", 0);
+    }
+    is_unstructured = (unstructured != 0);
   }
-  return false;
+  return *is_unstructured;
 }
 
 bool Mesh::sourceHasVar(const std::string& name) {

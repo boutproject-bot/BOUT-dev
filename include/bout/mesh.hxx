@@ -804,6 +804,9 @@ protected:
   /// Source for grid data
   GridDataSource* source{nullptr};
 
+  /// Cached result of isUnstructured() (set once a source exists)
+  std::optional<bool> is_unstructured;
+
   /// Coordinate systems at different CELL_LOCs
   std::map<CELL_LOC, std::shared_ptr<Coordinates>> coords_map;
 
