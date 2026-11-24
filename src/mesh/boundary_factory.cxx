@@ -256,7 +256,7 @@ BoundaryOpBase* checkWallNodes(const string& varname, const string& set,
   if (!mesh->isUnstructured() || !mesh->sourceHasVar("cell_number")) {
     return op;
   }
-  Field3D cell_number;
+  Field3D cell_number{mesh};
   mesh->get(cell_number, "cell_number", -1.0, false);
   BoundaryRegion* bndry = region->getLegacyPointer();
   for (bndry->first(); !bndry->isDone(); bndry->next1d()) {
