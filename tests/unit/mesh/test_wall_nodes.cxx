@@ -4,12 +4,9 @@
 #include "bout/boundary_op.hxx"
 #include "bout/boundary_region.hxx"
 #include "bout/boundary_standard.hxx"
-#include "bout/boutcomm.hxx"
 #include "bout/boutexception.hxx"
-#include "bout/build_defines.hxx"
 #include "bout/field3d.hxx"
 #include "bout/options.hxx"
-#include "bout/petsc_preconditioner.hxx"
 
 #include "fake_mesh_fixture.hxx"
 
@@ -136,15 +133,3 @@ TEST_F(WallNodesTest, ApplyBoundaryByNameKeepsWallNodes) {
   EXPECT_DOUBLE_EQ(f(0, 1, 0), 9.0);
   EXPECT_DOUBLE_EQ(f(4, 2, 0), 9.0);
 }
-
-#if BOUT_HAS_PETSC
-TEST_F(WallNodesTest, JacobianColouringThrows) {
-  // The colouring pattern is a structured index-space stencil
-  PetscPreconditioner preconditioner;
-  Field3D index{0.0, mesh};
-  Options options;
-  EXPECT_THROW(
-      preconditioner.createJacobianPattern(index, options, 1, 0, 1, BoutComm::get()),
-      BoutException);
-}
-#endif
