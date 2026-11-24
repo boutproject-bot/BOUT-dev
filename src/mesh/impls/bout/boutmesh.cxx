@@ -2196,7 +2196,8 @@ void BoutMesh::topology() {
       throw BoutException(
           "\tERROR: Unstructured grid with MXG = {:d} (e.g. Dirichlet wall nodes in "
           "the x guard cells) needs at least MXG nodes per processor in x, but "
-          "NXPE = {:d} gives {:d}. The largest valid NXPE is {:d}\n",
+          "NXPE = {:d} gives {:d}. NXPE must be at most {:d} (and divide the number "
+          "of processors)\n",
           MXG, NXPE, MXSUB, max_nxpe);
     }
     throw BoutException("\tERROR: Grid X size must be >= guard cell size\n");
