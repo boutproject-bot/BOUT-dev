@@ -80,6 +80,23 @@ def analyse_path(path, plot=False, tol=1e-12):
     if np.abs(wb_int) < 1e3 * tol * max(1.0, scale):
         raise ValueError("Test grid has no parallel boundary flux to remove")
 
+    # The full boundary flux (each boundary face once) enters with
+    # bndry_flux=True and in Div_par_Grad_par, not half of it
+    for name, div_int, faces in (
+        ("Div_par_K_Grad_par_mod(PetscOperator)", wb_int, "div_par_k_bndry_faces"),
+        (
+            "Div_par_Grad_par",
+            np.sum((dV * collect("div_par_grad_par_op_dirichlet", path=path))[2:-2]),
+            "div_par_bndry_faces",
+        ),
+    ):
+        flux = np.sum((dV * collect(faces, path=path))[2:-2])
+        print(f"{name}: volume integral {div_int:.6e}, boundary flux {flux:.6e}")
+        if np.abs(div_int - flux) > 1e-10 * np.abs(flux):
+            raise ValueError(
+                f"{name}: volume integral {div_int} is not the boundary flux {flux}"
+            )
+
     if plot:
         import matplotlib.pyplot as plt
 
