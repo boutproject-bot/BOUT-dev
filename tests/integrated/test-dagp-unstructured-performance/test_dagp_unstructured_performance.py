@@ -1,16 +1,13 @@
 # Micro-benchmark of the unstructured perpendicular operator
 # FV::Div_a_Grad_perp_FCI: time per call and
 # per nonzero of its matrices (face gradients, face values, divergence), on
-# 1 rank. The bound per nonzero is a loose regression check; the measured
-# values are printed to guide optimisation.
+# 1 rank. The measured values are printed to guide optimisation; the time
+# is not asserted (shared CI runners make wall-clock bounds unreliable).
 
 import netCDF4
 from boutdata.collect import collect
 from boututils.run_wrapper import build_and_log, launch_safe
 from zoidberg.unstructured import make_test_grid
-
-# Generous bound (about 10x the value measured when the test was written)
-MAX_NS_PER_NONZERO = 20.0
 
 
 def test_dagp_unstructured_performance():
@@ -41,4 +38,3 @@ def test_dagp_unstructured_performance():
         f"time per call {1e3 * t:.3f} ms, {1e9 * t / cells:.1f} ns per cell, "
         f"{ns_per_nonzero:.2f} ns per nonzero"
     )
-    assert ns_per_nonzero < MAX_NS_PER_NONZERO

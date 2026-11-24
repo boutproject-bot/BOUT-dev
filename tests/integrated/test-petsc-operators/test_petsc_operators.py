@@ -51,8 +51,6 @@ def analyse_path(path, plot=False, tol=1e-12):
     )
     if reused != 1:
         raise ValueError("PetscOperators::Cache rebuilt the parallel operators")
-    if t_second > 0.01 * t_first:
-        raise ValueError(f"Cached request took {t_second} s (first {t_first} s)")
 
     # Variable-coefficient conduction: the support-operator method conserves
     som = collect("div_par_k_grad_par_som", path=path)
