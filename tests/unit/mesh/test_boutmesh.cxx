@@ -39,6 +39,7 @@ public:
   using BoutMesh::getConnectionInfo;
   using BoutMesh::PROC_NUM;
   using BoutMesh::set_connection;
+  using BoutMesh::setDerivedGridSizes;
   using BoutMesh::setShiftAngle;
   using BoutMesh::setXDecompositionIndices;
   using BoutMesh::setYDecompositionIndices;
@@ -47,6 +48,7 @@ public:
   using BoutMesh::XPROC;
   using BoutMesh::YDecompositionIndices;
   using BoutMesh::YPROC;
+  void setGridDataSource(GridDataSource* source_in) { source = source_in; }
 };
 
 /// Minimal parameters need to construct a grid useful for testing
@@ -521,6 +523,53 @@ TEST_F(BoutMeshTest, ChooseProcessorSplitNYPE) {
 
   EXPECT_NO_THROW(mesh.chooseProcessorSplit(options));
 
+  EXPECT_EQ(mesh.getNXPE(), 2);
+  EXPECT_EQ(mesh.getNYPE(), 4);
+}
+
+// Unstructured grids (unstructured = 1) need at least MXG evolving nodes per
+// processor in x: 16 nodes and MXG = 5 allow NXPE = 1 or 2 only
+TEST_F(BoutMeshTest, UnstructuredNXPETooLarge) {
+  WithQuietOutput info{output_info};
+  Options options{{"NXPE", 4}};
+
+  BoutMeshExposer mesh(26, 8, 1, 5, 1, 8);
+  mesh.setGridDataSource(new FakeGridDataSource({{"unstructured", 1}}));
+  mesh.chooseProcessorSplit(options);
+  mesh.setDerivedGridSizes();
+
+  EXPECT_THAT([&]() { mesh.topology(); },
+              ::testing::ThrowsMessage<BoutException>(::testing::AllOf(
+                  ::testing::HasSubstr("needs at least MXG nodes per processor"),
+                  ::testing::HasSubstr("NXPE must be at most 2"))));
+}
+
+TEST_F(BoutMeshTest, StructuredNXPETooLarge) {
+  WithQuietOutput info{output_info};
+  Options options{{"NXPE", 4}};
+
+  BoutMeshExposer mesh(26, 8, 1, 5, 1, 8);
+  mesh.chooseProcessorSplit(options);
+  mesh.setDerivedGridSizes();
+
+  EXPECT_THAT([&]() { mesh.topology(); },
+              ::testing::ThrowsMessage<BoutException>(
+                  ::testing::HasSubstr("Grid X size must be >= guard cell size")));
+}
+
+TEST_F(BoutMeshTest, FindProcessorSplitUnstructured) {
+  WithQuietOutput info{output_info};
+  WithQuietOutput progress{output_progress};
+
+  // Structured: NXPE = 4 is nearest to the ideal value (4)
+  BoutMeshExposer structured(26, 8, 1, 5, 1, 8);
+  structured.findProcessorSplit();
+  EXPECT_EQ(structured.getNXPE(), 4);
+
+  // Unstructured: at most 2, to keep MXG = 5 nodes per processor
+  BoutMeshExposer mesh(26, 8, 1, 5, 1, 8);
+  mesh.setGridDataSource(new FakeGridDataSource({{"unstructured", 1}}));
+  mesh.findProcessorSplit();
   EXPECT_EQ(mesh.getNXPE(), 2);
   EXPECT_EQ(mesh.getNYPE(), 4);
 }

@@ -4,9 +4,12 @@
 #include "bout/boundary_op.hxx"
 #include "bout/boundary_region.hxx"
 #include "bout/boundary_standard.hxx"
+#include "bout/boutcomm.hxx"
 #include "bout/boutexception.hxx"
+#include "bout/build_defines.hxx"
 #include "bout/field3d.hxx"
 #include "bout/options.hxx"
+#include "bout/petsc_preconditioner.hxx"
 
 #include "fake_mesh_fixture.hxx"
 
@@ -88,6 +91,24 @@ TEST_F(WallNodesTest, OnlyDirichletNodeFromOptionsOnWallNodes) {
   EXPECT_NE(yup, nullptr);
 }
 
+TEST_F(WallNodesTest, OrdinaryConditionWithoutWallNodes) {
+  // Only the outer x guard column has a wall node; grids without walls
+  // keep ordinary x conditions
+  Field3D cell_number{-1.0, mesh};
+  cell_number(4, 2, 0) = 0.0;
+  Options grid;
+  grid["unstructured"] = 1;
+  grid["cell_number"] = cell_number;
+  static_cast<FakeMesh*>(mesh)->setGridDataSource(new FakeGridDataSource(grid));
+
+  auto* factory = BoundaryFactory::getInstance();
+  Options::root()["f"]["bndry_all"] = "neumann";
+  const std::unique_ptr<BoundaryOpBase> xin{
+      factory->createFromOptions("f", region("core"))};
+  EXPECT_NE(dynamic_cast<BoundaryNeumann*>(xin.get()), nullptr);
+  EXPECT_THROW(factory->createFromOptions("f", region("sol")), BoutException);
+}
+
 TEST_F(WallNodesTest, ApplyBoundaryByNameKeepsWallNodes) {
   Field3D f{1.0, mesh};
   f(1, 2, 0) = 2.0;
@@ -115,3 +136,15 @@ TEST_F(WallNodesTest, ApplyBoundaryByNameKeepsWallNodes) {
   EXPECT_DOUBLE_EQ(f(0, 1, 0), 9.0);
   EXPECT_DOUBLE_EQ(f(4, 2, 0), 9.0);
 }
+
+#if BOUT_HAS_PETSC
+TEST_F(WallNodesTest, JacobianColouringThrows) {
+  // The colouring pattern is a structured index-space stencil
+  PetscPreconditioner preconditioner;
+  Field3D index{0.0, mesh};
+  Options options;
+  EXPECT_THROW(
+      preconditioner.createJacobianPattern(index, options, 1, 0, 1, BoutComm::get()),
+      BoutException);
+}
+#endif
