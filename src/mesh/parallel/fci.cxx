@@ -380,7 +380,6 @@ FCITransform::FCITransform(Mesh& mesh, const Coordinates::FieldMetric& dy, bool 
   }
   const std::array bndries = {forward_boundary_xin, forward_boundary_xout,
                               backward_boundary_xin, backward_boundary_xout};
-
   for (const auto& bndry : bndries) {
     for (const auto& bndry2 : bndries) {
       if (bndry->dir() == bndry2->dir()) {

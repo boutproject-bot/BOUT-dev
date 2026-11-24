@@ -858,7 +858,6 @@ struct Div_a_Grad_perp_FCI_unstructured::Impl {
   /// Optional: cell average of the flux vector -a grad f (R and Z components)
   std::optional<PetscFacePointToCellOperator> flowR;
   std::optional<PetscFacePointToCellOperator> flowZ;
-  BoutReal rho_s0;
 
   /// Work vectors reused between calls (no PETSc allocations per call)
   struct Work {
@@ -979,7 +978,7 @@ Div_a_Grad_perp_FCI_unstructured::Div_a_Grad_perp_FCI_unstructured(Mesh* mesh,
       PetscCellToFacePointOperator(faces, cells, value_rows, value_cols, value_weights),
       PetscFacePointToCellOperator(cells, faces, div_rows, div_cols, div_weights)
           * SQ(rho_s0),
-      std::nullopt, std::nullopt, std::nullopt, std::nullopt, rho_s0});
+      std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt});
 
   if (mesh->sourceHasVar("dagp_us_left_rows")) {
     auto [l_rows, l_cols, l_weights] = read("dagp_us_left", n_cells, false);
