@@ -227,6 +227,13 @@ neighbours along the field must have the same ``dx``, as on a
 field-aligned mesh; this is checked when the transform is created.
 ``zoidberg.shiftedmap`` writes such grids from structured tokamak grids.
 
+If the cells are those of an unstructured poloidal mesh
+(:ref:`sec-fci-unstructured`) and ``nz > 1``, the stored perpendicular
+operator (``FV::Div_a_Grad_perp_FCI``) acts on each Z plane in turn: the
+cell numbers and matrices in the grid file describe one plane and do
+not grow with ``nz``. FCI itself needs ``nz = 1`` on unstructured
+meshes.
+
 .. _sec-fci:
 
 FCI method
