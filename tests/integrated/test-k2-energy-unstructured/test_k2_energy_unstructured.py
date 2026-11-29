@@ -17,8 +17,17 @@
 #    equals the flux through the parallel walls, computed from the leg
 #    fluxes q = Interp(K) Grad(T) of the boundary legs alone with the
 #    support-operator half-divergences (no K2 matrix involved):
-#    |I - F| <= 1e-10 * sum dV |Div|. With bndry_flux = false the integral
-#    vanishes to the same tolerance.
+#    |I - F| <= 1e-10 * sum dV |Div|. The reference uses the same leg
+#    fluxes (Interp_plus/minus, Grad_plus/minus) as the operator, so an
+#    error in those cancels: this is a consistency check of the K2 matrices
+#    (their boundary columns and the interior-leg cancellation, including
+#    the deposits into the wall nodes) against the support operator, not an
+#    independent check of the leg fluxes. Check 2 is the independent part.
+#    With bndry_flux = false the integral vanishes to the same tolerance.
+#    The K2 loader checks the dV-weighted column sums of the interior legs
+#    (same tolerance); this end-to-end check adds the bndry_flux = false
+#    masking of the production entry point (Div_par_K_Grad_par_mod) and the
+#    output of the divergence in the wall-node cells.
 # 2. Dissipation: with T = 0 on all walls, the energy E = sum dV T^2 of
 #    dT/dt = Div(K Grad T) (evolving cells) must not grow for any T:
 #    dE/dt = 2 T^T W L T, W = diag(dV), so every eigenvalue of
@@ -206,6 +215,8 @@ def checks(path, label):
             rel <= CONSERVATION_TOL,
             "wall flux",
         ),
+        # Beyond the loader's column-sum check: the boundary-leg masking of
+        # the production entry point and the wall-node output (see header)
         (
             f"conservation without wall flux: |I| / sum dV|Div| = {rel0:.2e} <= {CONSERVATION_TOL:.0e}",
             rel0 <= CONSERVATION_TOL,

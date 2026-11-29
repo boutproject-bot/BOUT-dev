@@ -138,7 +138,10 @@ int main(int argc, char** argv) {
     // boundary legs only (weight 2, as in the conduction operators), with
     // the support-operator half-divergences: each boundary leg puts
     // q dV_leg / (dV dl) into its source cell, i.e. the flux q times the
-    // face area. Does not use the K2 matrices.
+    // face area. Does not use the K2 matrices, but uses the same leg fluxes
+    // as the operator (as legFluxes in petsc_operators.cxx): an error in
+    // Interp or Grad cancels, so this is a K2-vs-support-operator
+    // consistency check. The dissipation check is the independent part.
     {
       auto q_plus = PetscForwardLegVector::pointwiseMultiply(par->Interp_plus(K),
                                                             par->Grad_plus(T));
