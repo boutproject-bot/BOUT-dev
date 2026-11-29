@@ -273,6 +273,22 @@ In brief:
   per processor: the automatic processor split respects this, and an
   explicit ``NXPE`` that violates it stops at start-up and names an upper
   bound for ``NXPE``.
+- Wall nodes inside the x range: grids with the grid integer
+  ``wall_layout = 1`` (zoidberg ``wall_layout=1``) keep the wall nodes in
+  ``xstart..xend`` (inner walls, evolving nodes, outer walls) with
+  ``MXG = 1``, so ``NXPE`` only has to divide the number of nodes. The
+  grid variable ``wall_node`` marks them (0 evolving node, 1 inner wall, 2
+  outer wall). They form the boundary regions ``wall_in`` and
+  ``wall_out`` (locations ``xin`` and ``xout``, so ``bndry_xin`` and
+  ``bndry_xout`` set them, with the same ``dirichlet_node`` rule) and the
+  region ``RGN_WALL_NODES``; ``RGN_EVOLVING`` is ``RGN_NOBNDRY`` without
+  them. They are part of the solver state, but their time derivatives are
+  set to zero after every right-hand side evaluation, their parallel
+  slices are their own values, and they are never parallel boundary
+  points. Cell numbers and matrices are the same as for the default
+  layout (``wall_layout`` absent or 0); restart files of the two layouts
+  are not interchangeable (``nx`` differs). Other values of
+  ``wall_layout`` stop with an error.
 
 Because x and z are index coordinates, input expressions should use the
 grid geometry instead (an expression in x or z for a field stops with an
