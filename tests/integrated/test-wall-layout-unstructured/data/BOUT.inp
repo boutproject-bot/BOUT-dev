@@ -1,0 +1,30 @@
+# One right-hand-side evaluation on a grid with Dirichlet walls, in both
+# wall layouts (grids made by the runtest)
+
+K = 1 + 0.5 * gridvar:R * cos(3 * gridvar:Z) ^ 2
+
+[input:grid_variables]
+R = field3d
+Z = field3d
+
+[mesh]
+file = "grid_layout0.fci.nc"
+
+[mesh:paralleltransform]
+type = fci
+
+[mesh:paralleltransform:xzinterpolation]
+type = precomputed
+
+[solver]
+type = one_rhs
+nout = 1
+output_step = 1
+
+[T]
+# The wall values differ from the initial profile, so a wall node not set
+# by dirichlet_node changes the right-hand side of its neighbours
+function = 1 + gridvar:R * sin(2 * pi * gridvar:Z) + 0.3 * cos(y)
+bndry_xin = dirichlet_node(2 + 0.5 * sin(2 * pi * gridvar:Z) + 0.1 * sin(y))
+bndry_xout = dirichlet_node(3 - 0.5 * cos(2 * pi * gridvar:Z))
+bndry_par_all = parallel_dirichlet_o2(1.5)
