@@ -808,6 +808,12 @@ Field3D PetscOperators::computeYup(const Field3D& f) const {
 
   BOUT_DO_PETSC(VecRestoreArrayRead(leg.raw(), &leg_x));
 
+  // Dirichlet wall nodes inside the x range (wall_layout = 1) have no legs:
+  // identity slices, so that operators over RGN_NOBNDRY see their values
+  if (mesh->wallLayout() == 1) {
+    BOUT_FOR_SERIAL(i, mesh->getRegion3D("RGN_WALL_NODES")) { result[i.yp()] = f[i]; }
+  }
+
   return result;
 }
 
@@ -842,6 +848,12 @@ Field3D PetscOperators::computeYdown(const Field3D& f) const {
   });
 
   BOUT_DO_PETSC(VecRestoreArrayRead(leg.raw(), &leg_x));
+
+  // Dirichlet wall nodes inside the x range (wall_layout = 1) have no legs:
+  // identity slices, so that operators over RGN_NOBNDRY see their values
+  if (mesh->wallLayout() == 1) {
+    BOUT_FOR_SERIAL(i, mesh->getRegion3D("RGN_WALL_NODES")) { result[i.ym()] = f[i]; }
+  }
 
   return result;
 }
