@@ -1562,6 +1562,24 @@ void Solver::post_rhs(BoutReal UNUSED(t)) {
       f.var->applyTDerivBoundary();
     }
   }
+
+  // Dirichlet wall nodes inside the x range (unstructured grids with
+  // wall_layout = 1) are evolved variables set by their boundary condition:
+  // keep them constant
+  for (const auto& f : f2d) {
+    if (!f.constraint && f.var->getMesh()->wallLayout() == 1) {
+      BOUT_FOR(i, f.var->getMesh()->getRegion2D("RGN_WALL_NODES")) {
+        (*f.F_var)[i] = 0.0;
+      }
+    }
+  }
+  for (const auto& f : f3d) {
+    if (!f.constraint && f.var->getMesh()->wallLayout() == 1) {
+      BOUT_FOR(i, f.var->getMesh()->getRegion3D("RGN_WALL_NODES")) {
+        (*f.F_var)[i] = 0.0;
+      }
+    }
+  }
 #if CHECK > 2
   {
     TRACE("Solver checking time derivatives");
