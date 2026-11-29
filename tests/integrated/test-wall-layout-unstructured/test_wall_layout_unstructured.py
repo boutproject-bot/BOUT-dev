@@ -90,6 +90,11 @@ def make_grids():
             wall_layout=layout,
             k2=False,
         )
+        # The files really have the two layouts
+        with Dataset(f"grid_layout{layout}.fci.nc") as f:
+            has = int(f["wall_layout"][...]) if "wall_layout" in f.variables else 0
+            assert has == layout, (layout, has)
+            assert int(f["MXG"][...]) == (1 if layout == 1 else 8)
 
 
 def control_grid(kind):
