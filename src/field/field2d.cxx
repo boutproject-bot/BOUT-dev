@@ -201,6 +201,9 @@ const Region<Ind2D>& wallNodes(Mesh* mesh) {
   if (!mesh->isUnstructured()) {
     return none;
   }
+  if (mesh->wallLayout() == 1) {
+    throw BoutException("{:s} is missing: call Mesh::createWallBoundaries", name);
+  }
   Field3D cell_number{mesh};
   cell_number = -1.0;
   if (mesh->sourceHasVar("cell_number")) {
@@ -382,6 +385,14 @@ void Field2D::setBoundaryTo(const Field2D& f2d) {
   for (const auto& regnew : fieldmesh->getBoundaries()) {
     /// Loop within each region
     auto* reg = regnew->getLegacyPointer();
+    if (reg->bx == 0 && reg->by == 0) {
+      // Boundary cells inside the domain (wall nodes of unstructured grids,
+      // see BoundaryRegionNodes): the boundary is at the cells themselves
+      for (reg->first(); !reg->isDone(); reg->next()) {
+        (*this)(reg->x, reg->y) = f2d(reg->x, reg->y);
+      }
+      continue;
+    }
     for (reg->first(); !reg->isDone(); reg->next()) {
       // Get value half-way between cells
       BoutReal val =

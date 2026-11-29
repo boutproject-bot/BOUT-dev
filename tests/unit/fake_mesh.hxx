@@ -96,8 +96,10 @@ public:
 
   void setGridDataSource(GridDataSource* source_in) {
     source = source_in;
-    // Read the flags of the new source (Mesh::isUnstructured caches them)
+    // Read the flags of the new source (Mesh::isUnstructured and
+    // Mesh::wallLayout cache them)
     is_unstructured.reset();
+    wall_layout.reset();
   }
 
   // Use this if the FakeMesh needs x- and y-boundaries

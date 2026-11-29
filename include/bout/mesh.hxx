@@ -259,6 +259,22 @@ public:
   /// integer `unstructured`.
   bool isUnstructured();
 
+  /// Layout of the Dirichlet wall nodes of an unstructured mesh: the grid
+  /// integer `wall_layout`. 0 (also if absent, and on other meshes): in the
+  /// x guard cells, which have cell_number >= 0 there; 1: inside the x range
+  /// (xstart..xend), marked by the grid variable `wall_node` (0 evolving
+  /// node, 1 inner wall, 2 outer wall). Throws for other values.
+  int wallLayout();
+
+  /// Create the regions of the Dirichlet wall nodes of an unstructured
+  /// mesh: RGN_EVOLVING (RGN_NOBNDRY without the wall nodes) and, with
+  /// wallLayout() == 1, RGN_WALL_NODES (`wall_node` > 0) and the boundary
+  /// regions "wall_in" (location BNDRY_XIN) and "wall_out" (BNDRY_XOUT)
+  /// of the wall nodes on this processor, which `bndry_xin`/`bndry_xout`
+  /// = dirichlet_node(...) set. Does nothing on other meshes. Needs the
+  /// default regions.
+  void createWallBoundaries();
+
   /// Wrapper for GridDataSource::hasXBoundaryGuards
   bool sourceHasXBoundaryGuards();
 
@@ -806,6 +822,9 @@ protected:
 
   /// Cached result of isUnstructured() (set once a source exists)
   std::optional<bool> is_unstructured;
+
+  /// Cached result of wallLayout() (set once a source exists)
+  std::optional<int> wall_layout;
 
   /// Coordinate systems at different CELL_LOCs
   std::map<CELL_LOC, std::shared_ptr<Coordinates>> coords_map;

@@ -657,6 +657,9 @@ int BoutMesh::load() {
   // Add boundary regions
   addBoundaryRegions();
 
+  // Dirichlet wall nodes inside the x range of unstructured meshes
+  createWallBoundaries();
+
   // Initialize default coordinates
   getCoordinates();
 

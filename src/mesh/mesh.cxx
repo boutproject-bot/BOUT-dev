@@ -1,5 +1,6 @@
 #include "bout/assert.hxx"
 #include <bout/array.hxx>
+#include <bout/boundary_region.hxx>
 #include <bout/bout_types.hxx>
 #include <bout/boutcomm.hxx>
 #include <bout/boutexception.hxx>
@@ -28,6 +29,7 @@
 #include <bout/vector3d.hxx>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <filesystem>
 #include <iterator>
@@ -363,6 +365,79 @@ bool Mesh::isUnstructured() {
     is_unstructured = (unstructured != 0);
   }
   return *is_unstructured;
+}
+
+int Mesh::wallLayout() {
+  if (!wall_layout.has_value()) {
+    if (source == nullptr) {
+      return 0;
+    }
+    int layout{0};
+    if (isUnstructured() and sourceHasVar("wall_layout")) {
+      get(layout, "wall_layout", 0);
+    }
+    if (layout != 0 and layout != 1) {
+      throw BoutException("Unknown wall_layout = {:d} in the grid (0: Dirichlet wall "
+                          "nodes in the x guard cells, 1: inside the x range)",
+                          layout);
+    }
+    wall_layout = layout;
+  }
+  return *wall_layout;
+}
+
+void Mesh::createWallBoundaries() {
+  if (!isUnstructured()) {
+    return;
+  }
+  if (wallLayout() == 0) {
+    // Wall nodes, if any, are in the x guard cells
+    addRegion3D("RGN_EVOLVING", getRegion3D("RGN_NOBNDRY"));
+    addRegion2D("RGN_EVOLVING", getRegion2D("RGN_NOBNDRY"));
+    return;
+  }
+  if (!sourceHasVar("wall_node")) {
+    throw BoutException("The grid has wall_layout = 1 but no wall_node");
+  }
+  Field3D wall_node{this};
+  get(wall_node, "wall_node", -1.0, false);
+
+  Region<Ind3D>::RegionIndices walls;
+  Region<Ind2D>::RegionIndices walls_2d;
+  std::array<std::vector<std::pair<int, int>>, 2> nodes; // inner, outer
+  BOUT_FOR_SERIAL(i, getRegion3D("RGN_NOBNDRY")) {
+    const int kind = ROUND(wall_node[i]);
+    if (kind < 0 or kind > 2) {
+      throw BoutException("wall_node = {:d} at ({:d}, {:d}, {:d}): expected 0, 1 or 2 "
+                          "inside the x range",
+                          kind, i.x(), i.y(), i.z());
+    }
+    if (kind == 0) {
+      continue;
+    }
+    walls.push_back(i);
+    if (i.z() == zstart) {
+      walls_2d.emplace_back((i.x() * LocalNy) + i.y(), LocalNy, 1);
+      nodes[kind - 1].emplace_back(i.x(), i.y());
+    }
+  }
+  addRegion3D("RGN_WALL_NODES", Region<Ind3D>(walls));
+  addRegion2D("RGN_WALL_NODES", Region<Ind2D>(walls_2d));
+  addRegion3D("RGN_EVOLVING",
+              mask(getRegion3D("RGN_NOBNDRY"), getRegion3D("RGN_WALL_NODES")));
+  addRegion2D("RGN_EVOLVING",
+              mask(getRegion2D("RGN_NOBNDRY"), getRegion2D("RGN_WALL_NODES")));
+
+  const std::array<std::pair<const char*, BndryLoc>, 2> sides{
+      {{"wall_in", BNDRY_XIN}, {"wall_out", BNDRY_XOUT}}};
+  for (std::size_t side = 0; side < sides.size(); ++side) {
+    if (!nodes[side].empty()) {
+      output_info.write(_f("\tWall boundary region {:s}: {:d} nodes\n"),
+                        sides[side].first, nodes[side].size());
+      addBoundary(std::make_shared<BoundaryRegionNodes>(
+          sides[side].first, sides[side].second, std::move(nodes[side]), this));
+    }
+  }
 }
 
 bool Mesh::sourceHasVar(const std::string& name) {

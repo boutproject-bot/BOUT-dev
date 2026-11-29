@@ -241,10 +241,12 @@ BoundaryFactory::create(const char* name,
 }
 
 namespace {
-/// On unstructured meshes the x guard cells may hold Dirichlet wall nodes
-/// (cell_number >= 0; padding cells have -1). Only dirichlet_node sets them
-/// correctly: the other x boundary conditions use the index neighbours,
-/// which are not geometric neighbours on an unstructured mesh.
+/// On unstructured meshes the x boundary regions may hold Dirichlet wall
+/// nodes (cell_number >= 0; padding cells have -1): the x guard cells, or
+/// with wall_layout = 1 the wall regions inside the x range. Only
+/// dirichlet_node sets them correctly: the other x boundary conditions use
+/// the index neighbours, which are not geometric neighbours on an
+/// unstructured mesh.
 BoundaryOpBase* checkWallNodes(const string& varname, const string& set,
                                const std::shared_ptr<BoundaryRegionBase>& region,
                                BoundaryOpBase* op) {
@@ -264,8 +266,8 @@ BoundaryOpBase* checkWallNodes(const string& varname, const string& set,
       if (cell_number(bndry->x + (i * bndry->bx), bndry->y + (i * bndry->by), 0) >= 0) {
         delete op;
         throw BoutException(
-            "Boundary condition '{:s}' of '{:s}' on the {:s} region: this unstructured "
-            "grid stores Dirichlet wall nodes in the x guard cells, which only "
+            "Boundary condition '{:s}' of '{:s}' on the {:s} region: this region of "
+            "the unstructured grid holds Dirichlet wall nodes, which only "
             "'dirichlet_node(value)' sets correctly. Set bndry_{:s} = "
             "dirichlet_node(...) for '{:s}'.",
             set, varname, region->label, region->location == BNDRY_XIN ? "xin" : "xout",

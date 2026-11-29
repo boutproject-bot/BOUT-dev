@@ -403,7 +403,8 @@ void Field3D::calcParallelSlices() {
 namespace {
 /// Dirichlet wall nodes of an unstructured grid: the cells of RGN_INNER_X and
 /// RGN_OUTER_X with cell_number >= 0 (cached as RGN_WALL_NODES). Empty on
-/// other meshes.
+/// other meshes. With wall_layout = 1 Mesh::createWallBoundaries creates
+/// RGN_WALL_NODES from wall_node.
 const Region<Ind3D>& wallNodes(Mesh* mesh) {
   static const Region<Ind3D> none{};
   const std::string name = "RGN_WALL_NODES";
@@ -412,6 +413,9 @@ const Region<Ind3D>& wallNodes(Mesh* mesh) {
   }
   if (!mesh->isUnstructured()) {
     return none;
+  }
+  if (mesh->wallLayout() == 1) {
+    throw BoutException("{:s} is missing: call Mesh::createWallBoundaries", name);
   }
   Field3D cell_number{mesh};
   cell_number = -1.0;
@@ -621,6 +625,16 @@ void Field3D::setBoundaryTo(const Field3D& f3d, bool copyParallelSlices,
     } else {
       auto* reg = newreg->getLegacyPointer();
       if (isFci() && reg->by != 0) {
+        continue;
+      }
+      if (reg->bx == 0 && reg->by == 0) {
+        // Boundary cells inside the domain (wall nodes of unstructured grids,
+        // see BoundaryRegionNodes): the boundary is at the cells themselves
+        for (reg->first(); !reg->isDone(); reg->next()) {
+          for (int z = 0; z < nz; z++) {
+            (*this)(reg->x, reg->y, z) = f3d(reg->x, reg->y, z);
+          }
+        }
         continue;
       }
       /// Loop within each region

@@ -214,3 +214,38 @@ void BoundaryRegionYUp::nextY() {
 bool BoundaryRegionYUp::isDone() {
   return (x > xe) || (y >= localmesh->LocalNy); // Return true if gone out of the boundary
 }
+
+///////////////////////////////////////////////////////////////
+
+BoundaryRegionNodes::BoundaryRegionNodes(std::string name, BndryLoc loc,
+                                         std::vector<std::pair<int, int>> nodes,
+                                         Mesh* passmesh)
+    : BoundaryRegion(std::move(name), loc, passmesh), nodes(std::move(nodes)) {
+  bx = 0;
+  by = 0;
+  width = 1;
+  first();
+}
+
+void BoundaryRegionNodes::first() {
+  pos = 0;
+  if (!isDone()) {
+    x = nodes[pos].first;
+    y = nodes[pos].second;
+  }
+}
+
+void BoundaryRegionNodes::next() {
+  ++pos;
+  if (!isDone()) {
+    x = nodes[pos].first;
+    y = nodes[pos].second;
+  }
+}
+
+// Every cell is innermost, and the list has no x or y structure
+void BoundaryRegionNodes::next1d() { next(); }
+void BoundaryRegionNodes::nextX() { next(); }
+void BoundaryRegionNodes::nextY() { next(); }
+
+bool BoundaryRegionNodes::isDone() { return pos >= nodes.size(); }

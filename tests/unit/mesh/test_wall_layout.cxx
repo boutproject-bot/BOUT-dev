@@ -1,0 +1,241 @@
+#include "gtest/gtest.h"
+
+#include "bout/boundary_factory.hxx"
+#include "bout/boundary_op.hxx"
+#include "bout/boundary_region.hxx"
+#include "bout/boundary_standard.hxx"
+#include "bout/boutexception.hxx"
+#include "bout/field2d.hxx"
+#include "bout/field3d.hxx"
+#include "bout/options.hxx"
+
+#include "fake_mesh_fixture.hxx"
+
+#include <memory>
+#include <set>
+#include <string>
+#include <tuple>
+#include <utility>
+
+// The unit tests use the global mesh
+using namespace bout::globals;
+
+/// Unstructured mesh with Dirichlet wall nodes inside the x range
+/// (wall_layout = 1): x = 1 inner wall, x = 2, 3 evolving nodes, x = 4 outer
+/// wall, x = 0 and 5 padding; y = 1, 2 inside, nz = 1
+class WallLayoutTest : public FakeMeshFixture_tmpl<6, 4, 1> {
+public:
+  WallLayoutTest() {
+    Field3D wall_node{-1.0, mesh};
+    Field3D cell_number{-1.0, mesh};
+    int number = 0;
+    for (int x = 2; x <= 3; ++x) {
+      for (int y = 1; y <= 2; ++y) {
+        wall_node(x, y, 0) = 0;
+        cell_number(x, y, 0) = number++;
+      }
+    }
+    for (int x : {1, 4}) {
+      for (int y = 1; y <= 2; ++y) {
+        wall_node(x, y, 0) = (x == 1) ? 1 : 2;
+        cell_number(x, y, 0) = number++;
+      }
+    }
+    grid["unstructured"] = 1;
+    grid["wall_layout"] = 1;
+    grid["wall_node"] = wall_node;
+    grid["cell_number"] = cell_number;
+    auto* fake_mesh = static_cast<FakeMesh*>(mesh);
+    fake_mesh->setGridDataSource(new FakeGridDataSource(grid));
+    fake_mesh->createBoundaries();
+    mesh->createWallBoundaries();
+  }
+
+  /// The mesh boundary region with this label
+  static std::shared_ptr<BoundaryRegionBase> region(const std::string& label) {
+    for (const auto& reg : mesh->getBoundaries()) {
+      if (reg->label == label) {
+        return reg;
+      }
+    }
+    throw BoutException("No boundary region {:s}", label);
+  }
+
+  /// (x, y) of the cells visited by the legacy iteration with next()
+  static std::set<std::pair<int, int>> visited(const std::string& label) {
+    std::set<std::pair<int, int>> cells;
+    auto* reg = region(label)->getLegacyPointer();
+    for (reg->first(); !reg->isDone(); reg->next()) {
+      EXPECT_TRUE(cells.emplace(reg->x, reg->y).second);
+    }
+    return cells;
+  }
+
+  static std::set<std::pair<int, int>> column(int x) { return {{x, 1}, {x, 2}}; }
+
+  Options grid;
+};
+
+TEST_F(WallLayoutTest, Regions) {
+  EXPECT_EQ(mesh->wallLayout(), 1);
+  std::set<std::pair<int, int>> walls;
+  for (const auto& i : mesh->getRegion3D("RGN_WALL_NODES")) {
+    walls.emplace(i.x(), i.y());
+  }
+  std::set<std::pair<int, int>> expected = column(1);
+  expected.merge(column(4));
+  EXPECT_EQ(walls, expected);
+  EXPECT_EQ(mesh->getRegion2D("RGN_WALL_NODES").size(), 4);
+
+  std::set<std::pair<int, int>> evolving;
+  for (const auto& i : mesh->getRegion3D("RGN_EVOLVING")) {
+    evolving.emplace(i.x(), i.y());
+  }
+  expected = column(2);
+  expected.merge(column(3));
+  EXPECT_EQ(evolving, expected);
+  EXPECT_EQ(mesh->getRegion2D("RGN_EVOLVING").size(), 4);
+}
+
+TEST_F(WallLayoutTest, BoundaryRegions) {
+  for (const auto& [label, location, x] :
+       {std::tuple{"wall_in", BNDRY_XIN, 1}, std::tuple{"wall_out", BNDRY_XOUT, 4}}) {
+    const auto reg = region(label);
+    EXPECT_EQ(reg->location, location);
+    EXPECT_FALSE(reg->isX);
+    EXPECT_FALSE(reg->isY);
+    EXPECT_FALSE(reg->isParallel);
+    auto* legacy = reg->getLegacyPointer();
+    EXPECT_EQ(legacy->bx, 0);
+    EXPECT_EQ(legacy->by, 0);
+    EXPECT_EQ(legacy->width, 1);
+    EXPECT_EQ(visited(label), column(x));
+    // next1d visits the same cells
+    std::set<std::pair<int, int>> cells;
+    for (legacy->first(); !legacy->isDone(); legacy->next1d()) {
+      cells.emplace(legacy->x, legacy->y);
+    }
+    EXPECT_EQ(cells, column(x));
+  }
+}
+
+TEST_F(WallLayoutTest, DirichletNodeFromOptions) {
+  auto* factory = BoundaryFactory::getInstance();
+  Options::root()["f"]["bndry_xin"] = "dirichlet_node(2.5)";
+  Options::root()["f"]["bndry_xout"] = "dirichlet_node(3.5)";
+  Field3D f{1.0, mesh};
+  for (const auto* label : {"wall_in", "wall_out"}) {
+    const std::unique_ptr<BoundaryOp> op{
+        dynamic_cast<BoundaryOp*>(factory->createFromOptions("f", region(label)))};
+    ASSERT_NE(dynamic_cast<BoundaryDirichletNode*>(op.get()), nullptr);
+    op->apply(f);
+  }
+  for (int y = 1; y <= 2; ++y) {
+    EXPECT_DOUBLE_EQ(f(1, y, 0), 2.5);
+    EXPECT_DOUBLE_EQ(f(4, y, 0), 3.5);
+    EXPECT_DOUBLE_EQ(f(2, y, 0), 1.0);
+    EXPECT_DOUBLE_EQ(f(3, y, 0), 1.0);
+    EXPECT_DOUBLE_EQ(f(0, y, 0), 1.0); // padding: other regions
+    EXPECT_DOUBLE_EQ(f(5, y, 0), 1.0);
+  }
+
+  // The time derivative of the wall nodes (next()) is zeroed
+  *f.timeDeriv() = 1.0;
+  const std::unique_ptr<BoundaryOp> op{
+      dynamic_cast<BoundaryOp*>(factory->createFromOptions("f", region("wall_in")))};
+  op->apply_ddt(f);
+  for (int y = 1; y <= 2; ++y) {
+    EXPECT_DOUBLE_EQ((*f.timeDeriv())(1, y, 0), 0.0);
+    EXPECT_DOUBLE_EQ((*f.timeDeriv())(2, y, 0), 1.0);
+    EXPECT_DOUBLE_EQ((*f.timeDeriv())(4, y, 0), 1.0);
+  }
+}
+
+TEST_F(WallLayoutTest, OnlyDirichletNodeOnWallRegions) {
+  auto* factory = BoundaryFactory::getInstance();
+  Options::root()["f"]["bndry_all"] = "neumann";
+  // Index neighbours are not geometric neighbours of the wall nodes
+  EXPECT_THROW(factory->createFromOptions("f", region("wall_in")), BoutException);
+  EXPECT_THROW(factory->createFromOptions("f", region("wall_out")), BoutException);
+  // The x guard cells are padding: ordinary conditions are accepted there
+  const std::unique_ptr<BoundaryOpBase> xin{
+      factory->createFromOptions("f", region("core"))};
+  EXPECT_NE(dynamic_cast<BoundaryNeumann*>(xin.get()), nullptr);
+}
+
+TEST_F(WallLayoutTest, ApplyBoundaryByNameKeepsWallNodes) {
+  Field3D f{1.0, mesh};
+  f(1, 1, 0) = 5.0;
+  f(4, 2, 0) = 6.0;
+  f.applyBoundary("neumann");
+  EXPECT_DOUBLE_EQ(f(1, 1, 0), 5.0);
+  EXPECT_DOUBLE_EQ(f(4, 2, 0), 6.0);
+  f.applyBoundary("dirichlet_node(9.0)");
+  EXPECT_DOUBLE_EQ(f(1, 1, 0), 9.0);
+  EXPECT_DOUBLE_EQ(f(4, 2, 0), 9.0);
+  EXPECT_DOUBLE_EQ(f(2, 1, 0), 1.0);
+}
+
+TEST_F(WallLayoutTest, SetBoundaryToCopiesWallNodes) {
+  Field3D source{0.0, mesh};
+  Field3D f{1.0, mesh};
+  Field2D source_2d{0.0, mesh};
+  Field2D f_2d{1.0, mesh};
+  for (int x = 0; x < 6; ++x) {
+    for (int y = 0; y < 4; ++y) {
+      source(x, y, 0) = 10.0 * x + y;
+      source_2d(x, y) = 10.0 * x + y;
+    }
+  }
+  f.setBoundaryTo(source);
+  f_2d.setBoundaryTo(source_2d);
+  for (int y = 1; y <= 2; ++y) {
+    for (int x : {1, 4}) {
+      EXPECT_DOUBLE_EQ(f(x, y, 0), source(x, y, 0));
+      EXPECT_DOUBLE_EQ(f_2d(x, y), source_2d(x, y));
+    }
+    // Evolving nodes are not boundary cells
+    EXPECT_DOUBLE_EQ(f(2, y, 0), 1.0);
+    EXPECT_DOUBLE_EQ(f_2d(3, y), 1.0);
+  }
+}
+
+TEST_F(WallLayoutTest, UnknownLayoutThrows) {
+  grid["wall_layout"].force(2);
+  static_cast<FakeMesh*>(mesh)->setGridDataSource(new FakeGridDataSource(grid));
+  EXPECT_THROW(mesh->wallLayout(), BoutException);
+}
+
+TEST_F(WallLayoutTest, MissingWallNodeThrows) {
+  Options without;
+  without["unstructured"] = 1;
+  without["wall_layout"] = 1;
+  static_cast<FakeMesh*>(mesh)->setGridDataSource(new FakeGridDataSource(without));
+  EXPECT_THROW(mesh->createWallBoundaries(), BoutException);
+}
+
+/// Layout 0 (wall_layout absent): no wall regions inside the x range, and
+/// RGN_EVOLVING is RGN_NOBNDRY
+class WallLayoutZeroTest : public FakeMeshFixture_tmpl<6, 4, 1> {
+public:
+  WallLayoutZeroTest() {
+    Options grid;
+    grid["unstructured"] = 1;
+    auto* fake_mesh = static_cast<FakeMesh*>(mesh);
+    fake_mesh->setGridDataSource(new FakeGridDataSource(grid));
+    fake_mesh->createBoundaries();
+    mesh->createWallBoundaries();
+  }
+};
+
+TEST_F(WallLayoutZeroTest, NoWallRegions) {
+  EXPECT_EQ(mesh->wallLayout(), 0);
+  for (const auto& reg : mesh->getBoundaries()) {
+    EXPECT_NE(reg->label, "wall_in");
+    EXPECT_NE(reg->label, "wall_out");
+  }
+  EXPECT_EQ(mesh->getRegion3D("RGN_EVOLVING").getIndices(),
+            mesh->getRegion3D("RGN_NOBNDRY").getIndices());
+  EXPECT_EQ(mesh->getRegion2D("RGN_EVOLVING").size(),
+            mesh->getRegion2D("RGN_NOBNDRY").size());
+}
