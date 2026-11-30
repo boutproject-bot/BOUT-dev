@@ -45,6 +45,12 @@
 #    the grid above without wall_layout, with wall_layout = 0 (the old
 #    layout, wall nodes in the x guard cells) and with wall_layout = 2 must
 #    stop with the error "unstructured grids must have wall_layout = 1".
+# 9. An old (layout 0) grid, as older zoidberg versions wrote it (no
+#    wall_layout, no wall_node, wall nodes in the x guard cells, MXG = 8),
+#    on 4 ranks without NXPE: it must stop with the same error before the
+#    processor split. With the check after the split, NXPE = 4 gives 6 x
+#    cells per rank < MXG and the run stopped with "Grid X size must be >=
+#    guard cell size" instead.
 #
 # Negative control: another outer wall value (bndry_xout) on 2 ranks must
 # fail checks 1 and 2.
@@ -232,11 +238,64 @@ def control_grid(kind):
     return name
 
 
-def run(path, grid, nproc, options=""):
+def layout0_grid():
+    """Old layout-0 grid of a 5 x 8 slab with Dirichlet walls: the layout-1
+    grid written by zoidberg without its x padding cells, wall_layout and
+    wall_node, with MXG = 8 (the wall nodes of a wall fill the x guard
+    cells), the x indices of the field-line targets shifted by -1 and
+    ixseps = nx + 1. This is the file older zoidberg versions write (all
+    variables equal, checked for the 9 x 8 slab)"""
+    pol = UnstructuredPoloidalGrid.slab(
+        5,
+        8,
+        1.0,
+        1.0,
+        R0=1.5,
+        jitter=0.2,
+        jitter_dirs="z",
+        periodic_R=False,
+        periodic_Z=True,
+        seed=3,
+        r_on_walls=True,
+    )
+    src = "grid_layout0_src.fci.nc"
+    make_unstructured_grid(
+        src,
+        pol,
+        Slab(By=1.0, Bz=0.05, Bzprime=0.0),
+        ny=NY,
+        Ly=2 * np.pi,
+        dirichlet_walls=True,
+        wall_layout=1,
+        k2=False,
+    )
+    name = "grid_layout0_old.fci.nc"
+    with Dataset(src) as a, Dataset(name, "w") as b:
+        nx = a.dimensions["x"].size - 2
+        for key, dim in a.dimensions.items():
+            b.createDimension(key, nx if key == "x" else dim.size)
+        for key, var in a.variables.items():
+            if key in ("wall_layout", "wall_node"):
+                continue
+            data = var[...]
+            if "x" in var.dimensions:
+                data = np.take(data, range(1, nx + 1), axis=var.dimensions.index("x"))
+            b.createVariable(key, var.dtype, var.dimensions)[...] = data
+        b["nx"][...] = nx
+        b["MXG"][...] = 8
+        for key in ("ixseps1", "ixseps2"):
+            b[key][...] = nx + 1
+        for key in ("forward_xt_prime", "backward_xt_prime"):
+            b[key][...] = b[key][...] - 1
+    return name
+
+
+def run(path, grid, nproc, options="", nxpe=True):
     pathlib.Path(path).mkdir(exist_ok=True)
     shutil.copy("data/BOUT.inp", path)
     status, out = launch(
-        f"./test_wall_layout_unstructured -d {path} mesh:file={grid} NXPE={nproc} "
+        f"./test_wall_layout_unstructured -d {path} mesh:file={grid} "
+        + (f"NXPE={nproc} " if nxpe else "")
         + options,
         nproc=nproc,
         pipe=True,
@@ -402,6 +461,20 @@ def test_wall_layout_unstructured():
               f"\t... {'PASS' if ok else 'FAIL'}")
         if not ok:
             failures.append(f"grid {kind} not refused")
+
+    # Check 9: an old layout-0 grid on 4 ranks without NXPE is refused
+    # before the processor split
+    status, out = run("data_layout0_old_np4", layout0_grid(), 4, nxpe=False)
+    ok = (
+        status != 0
+        and REFUSAL in out
+        and "wall_layout is missing" in out
+        and "Domain split" not in out
+    )
+    print(f"old layout-0 grid, 4 ranks, no NXPE: stops with '{REFUSAL}' before "
+          f"the processor split\t... {'PASS' if ok else 'FAIL'}")
+    if not ok:
+        failures.append("old layout-0 grid on 4 ranks not refused")
 
     # Negative control: another outer wall value on 2 ranks must be detected
     # by checks 1 and 2

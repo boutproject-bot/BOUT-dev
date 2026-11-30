@@ -505,6 +505,12 @@ int BoutMesh::load() {
 
   output_info << _("\tGrid size: ") << nx << " x " << ny << " x " << nz << endl;
 
+  // Refuse unstructured grids without wall_layout = 1 before the processor
+  // split and topology: older grids (wall nodes in the x guard cells, large
+  // MXG) can otherwise fail there first on several ranks, with an error that
+  // does not mention wall_layout. Structured meshes are not affected.
+  wallLayout();
+
   // Get guard cell sizes
   // Try to read from grid file first, then if not found
   // get from options
