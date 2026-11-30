@@ -29,7 +29,12 @@
 # 3. layout 1: the time derivative is exactly 0 at the wall nodes (set by
 #    the solver: the right-hand side is not zero there), and their
 #    parallel slices are their own values (T_yup = T_ydown = T exactly);
-# 4. the test is not trivial: parallel and perpendicular parts are nonzero,
+# 4. bndry_wall_out (the outer wall region by name) is accepted on 2 ranks
+#    and gives the same result; bndry_wall_in is a recognised option on a
+#    layout-1 grid without wall nodes (no rank has the region);
+# 5. with solver:mms = true the MMS source does not evolve the wall nodes
+#    (ddt == 0 there) and their MMS error E_T is 0 (not counted);
+# 6. the test is not trivial: parallel and perpendicular parts are nonzero,
 #    there are parallel boundary points, and wall nodes whose field lines
 #    leave the domain.
 #
@@ -51,6 +56,13 @@ from zoidberg.field import Slab
 from zoidberg.unstructured import UnstructuredPoloidalGrid, make_unstructured_grid
 
 REL_TOL = 1e-12  # fixed before the first run
+XOUT_VALUE = "3 - 0.5 * cos(2 * pi * gridvar:Z)"  # as bndry_xout in BOUT.inp
+# MMS run: a source that is nonzero at the walls, and a solution that
+# differs from the wall values
+MMS_OPTIONS = (
+    "solver:mms=true input:error_on_unused_options=false 'T:source=1 + gridvar:R' "
+    "'T:solution=0.5 + gridvar:R * sin(2 * pi * gridvar:Z)'"
+)
 NY = 8
 
 
@@ -97,6 +109,35 @@ def make_grids():
             assert int(f["MXG"][...]) == (1 if layout == 1 else 8)
 
 
+def nowall_grid():
+    """Layout-1 grid without Dirichlet walls (wall_node = 0 everywhere): no
+    rank has wall regions"""
+    pol = UnstructuredPoloidalGrid.slab(
+        8,
+        8,
+        1.0,
+        1.0,
+        R0=1.5,
+        jitter=0.2,
+        jitter_dirs="z",
+        periodic_R=False,
+        periodic_Z=True,
+        seed=3,
+    )
+    name = "grid_nowall.fci.nc"
+    make_unstructured_grid(
+        name,
+        pol,
+        Slab(By=1.0, Bz=0.05, Bzprime=0.0),
+        ny=NY,
+        Ly=2 * np.pi,
+        dirichlet_walls=False,
+        wall_layout=1,
+        k2=False,
+    )
+    return name
+
+
 def control_grid(kind):
     """Copy of the layout-1 grid without wall_layout, or with wall_layout = 2"""
     name = f"grid_{kind}.fci.nc"
@@ -109,11 +150,12 @@ def control_grid(kind):
     return name
 
 
-def run(path, grid, nproc):
+def run(path, grid, nproc, options=""):
     pathlib.Path(path).mkdir(exist_ok=True)
     shutil.copy("data/BOUT.inp", path)
     status, out = launch(
-        f"./test_wall_layout_unstructured -d {path} mesh:file={grid} NXPE={nproc}",
+        f"./test_wall_layout_unstructured -d {path} mesh:file={grid} NXPE={nproc} "
+        + options,
         nproc=nproc,
         pipe=True,
     )
@@ -227,6 +269,49 @@ def test_wall_layout_unstructured():
         if (layout, nproc) != (0, 1):
             label = f"layout {layout}, {nproc} rank(s)"
             failures += [f"{label}: {f}" for f in checks(d, ref, label)]
+
+    # The wall regions by name: bndry_wall_out (same value as bndry_xout) is a
+    # recognised option also on the rank without outer wall nodes
+    grid = "grid_layout1.fci.nc"
+    status, out = run(
+        "data_wall_out", grid, 2, f"'T:bndry_wall_out=dirichlet_node({XOUT_VALUE})'"
+    )
+    ok = status == 0
+    if ok:
+        d = load("data_wall_out", grid)
+        ok = np.array_equal(d["T"], data[(1, 2)]["T"], equal_nan=True) and np.array_equal(
+            d["ddt_T"], data[(1, 2)]["ddt_T"], equal_nan=True
+        )
+    print(f"bndry_wall_out on 2 ranks: runs, same T and ddt\t... {'PASS' if ok else 'FAIL'}")
+    if not ok:
+        failures.append("bndry_wall_out")
+    # A recognised option also if no rank has wall nodes (layout 1)
+    status, out = run(
+        "data_nowall", nowall_grid(), 1, "'T:bndry_wall_in=dirichlet_node(1)'"
+    )
+    ok = status == 0
+    print(f"bndry_wall_in without wall nodes: runs\t... {'PASS' if ok else 'FAIL'}")
+    if not ok:
+        failures.append("bndry_wall_in without wall nodes")
+
+    # MMS sources and errors (solver:mms): the wall nodes still do not evolve,
+    # and their error is not counted
+    status, out = run("data_mms", grid, 1, MMS_OPTIONS)
+    assert status == 0, out
+    d = load("data_mms", grid)
+    err = collect("E_T", path="data_mms", xguards=True, yguards=False, info=False)[-1]
+    with Dataset(grid) as f:
+        wall = np.asarray(f["wall_node"][...]) > 0
+    results = [
+        ("ddt == 0 at the wall cells", np.all(d["ddt_T"][d["wall"]] == 0.0)),
+        ("MMS error 0 at the wall cells", np.all(err[wall] == 0.0)),
+        ("MMS error nonzero elsewhere", np.max(np.abs(err[~wall & (err == err)])) > 0.0),
+    ]
+    print("MMS (layout 1, 1 rank):")
+    for text, ok in results:
+        print(f"  {text}\t... {'PASS' if ok else 'FAIL'}")
+        if not ok:
+            failures.append(f"MMS: {text}")
 
     # Negative controls
     grid = control_grid("nolayout")

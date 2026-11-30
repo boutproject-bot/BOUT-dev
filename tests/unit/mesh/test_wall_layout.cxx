@@ -239,3 +239,41 @@ TEST_F(WallLayoutZeroTest, NoWallRegions) {
   EXPECT_EQ(mesh->getRegion2D("RGN_EVOLVING").size(),
             mesh->getRegion2D("RGN_NOBNDRY").size());
 }
+
+/// wall_node must be the same at every z (nz = 2 here)
+class WallLayoutZTest : public FakeMeshFixture_tmpl<6, 4, 2> {
+public:
+  /// Walls at x = 1 (inner) and x = 4 (outer), at every z
+  static Field3D wallNode() {
+    Field3D wall_node{0.0, mesh};
+    for (int y = 1; y <= 2; ++y) {
+      for (int z = 0; z < 2; ++z) {
+        wall_node(1, y, z) = 1;
+        wall_node(4, y, z) = 2;
+      }
+    }
+    return wall_node;
+  }
+  static void setGrid(const Field3D& wall_node) {
+    Options grid;
+    grid["unstructured"] = 1;
+    grid["wall_layout"] = 1;
+    grid["wall_node"] = wall_node;
+    static_cast<FakeMesh*>(mesh)->setGridDataSource(new FakeGridDataSource(grid));
+    static_cast<FakeMesh*>(mesh)->createBoundaries();
+  }
+};
+
+TEST_F(WallLayoutZTest, UniformInZ) {
+  setGrid(wallNode());
+  mesh->createWallBoundaries();
+  EXPECT_EQ(mesh->getRegion3D("RGN_WALL_NODES").size(), 8);
+  EXPECT_EQ(mesh->getRegion2D("RGN_WALL_NODES").size(), 4);
+}
+
+TEST_F(WallLayoutZTest, VaryingInZThrows) {
+  Field3D wall_node = wallNode();
+  wall_node(1, 2, 1) = 0;
+  setGrid(wall_node);
+  EXPECT_THROW(mesh->createWallBoundaries(), BoutException);
+}

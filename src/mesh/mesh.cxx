@@ -407,6 +407,11 @@ void Mesh::createWallBoundaries() {
   std::array<std::vector<std::pair<int, int>>, 2> nodes; // inner, outer
   BOUT_FOR_SERIAL(i, getRegion3D("RGN_NOBNDRY")) {
     const int kind = ROUND(wall_node[i]);
+    if (kind != ROUND(wall_node(i.x(), i.y(), zstart))) {
+      throw BoutException("wall_node differs between z = {:d} and {:d} at ({:d}, {:d}): "
+                          "a node is a wall node at every z or at none",
+                          zstart, i.z(), i.x(), i.y());
+    }
     if (kind < 0 or kind > 2) {
       throw BoutException("wall_node = {:d} at ({:d}, {:d}, {:d}): expected 0, 1 or 2 "
                           "inside the x range",
