@@ -237,6 +237,7 @@ def make_grid(filename, Bz, family):
         ny=16,
         Ly=10.0,
         walls_y=True,
+        dirichlet_walls=False,  # keep the grid of the former default
         **k2,
     )
     hook = os.environ.get("BOUT_TEST_K2_HOOK")
