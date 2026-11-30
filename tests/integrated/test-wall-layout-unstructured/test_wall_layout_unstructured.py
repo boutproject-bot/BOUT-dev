@@ -1,13 +1,12 @@
-# Dirichlet wall nodes inside the x range (grid integer wall_layout = 1):
-# one right-hand-side evaluation in both wall layouts.
+# Dirichlet wall nodes inside the x range (grid integer wall_layout = 1,
+# the only layout of unstructured grids): one right-hand-side evaluation.
 #
 # * grid: a zoidberg slab, 9 x 8 nodes per plane, 8 planes, Dirichlet walls
-#   at the smallest and largest R (8 nodes each), written twice from the
-#   same planes and field: layout 0 (wall nodes in the x guard cells,
-#   MXG = 8) and layout 1 (wall nodes inside the x range, MXG = 1). The
-#   field has a small constant B_R, so some evolving nodes and some wall
-#   nodes have field lines that leave through the walls (parallel boundary
-#   points in layout 0; wall nodes are never parallel boundary points);
+#   at the smallest and largest R (8 nodes each) inside the x range,
+#   MXG = 1. The field has a small constant B_R, so some evolving nodes and
+#   some wall nodes have field lines that leave through the walls (parallel
+#   boundary points for the evolving nodes; wall nodes are never parallel
+#   boundary points);
 # * model: dT/dt = Grad2_par2(T) + Grad_par(T) + Div(K Grad_perp T) + K
 #   (FCI parallel slices from the precomputed interpolation, the
 #   unstructured perpendicular operator, and a source that is nonzero at the
@@ -17,40 +16,38 @@
 #   handling before and after it).
 #
 # Checks, with the tolerance fixed before the first run (REL_TOL, relative
-# to the largest value of the reference; the two layouts number the PETSc
-# rows differently, so sums may be taken in another order):
+# to the largest value of the reference, the run on 1 rank):
 #
 # 1. The time derivative on the evolving cells, matched by cell_number, is
-#    that of layout 0 on 1 rank (the reference: the code path that existed
-#    before wall_layout), for layout 1 on 1 rank and for both layouts on 2
-#    ranks (NXPE = 2);
+#    that of the reference on 2 ranks (NXPE = 2);
 # 2. T on all cells, including the wall nodes (set by dirichlet_node), is
 #    that of the reference;
-# 3. layout 1: the time derivative is exactly 0 at the wall nodes (set by
-#    the solver: the right-hand side is not zero there), and their
-#    parallel slices are their own values (T_yup = T_ydown = T exactly);
+# 3. the time derivative is exactly 0 at the wall nodes (set by the
+#    solver: the right-hand side is not zero there), and their parallel
+#    slices are their own values (T_yup = T_ydown = T exactly), on 1 and
+#    2 ranks;
 # 4. bndry_wall_out (the outer wall region by name) is accepted on 2 ranks
 #    and gives the same result; bndry_wall_in is a recognised option on a
-#    layout-1 grid without wall nodes (no rank has the region);
+#    grid without wall nodes (no rank has the region);
 # 5. with solver:mms = true the MMS source does not evolve the wall nodes
 #    (ddt == 0 there) and their MMS error E_T is 0 (not counted);
 # 6. the test is not trivial: parallel and perpendicular parts are nonzero,
 #    there are parallel boundary points, and wall nodes whose field lines
-#    leave the domain;
-# 7. ranks that hold only wall nodes (layout 1, a 4 x 8 slab: 8 inner wall,
-#    16 evolving and 8 outer wall nodes per plane, NXPE = 4, so ranks 0 and
+#    leave the domain (forward/backward R beyond the walls);
+# 7. ranks that hold only wall nodes (a 4 x 8 slab: 8 inner wall, 16
+#    evolving and 8 outer wall nodes per plane, NXPE = 4, so ranks 0 and
 #    3 have no evolving cells and no PETSc leg rows): the run succeeds, and
 #    the time derivative, the parallel part (precomputed PETSc interpolation)
 #    and the perpendicular part (PETSc operator) on the evolving cells and T
 #    on all cells are those on 1 rank (REL_TOL); ddt == 0 and identity slices
-#    at the wall cells. NXPE = 4 is beyond the limit of the old layout
-#    (NXPE <= n_evolving / MXG = 16 / 8 with the walls in the x guards).
+#    at the wall cells.
+# 8. Unstructured grids without wall_layout = 1 are refused at mesh load:
+#    the grid above without wall_layout, with wall_layout = 0 (the old
+#    layout, wall nodes in the x guard cells) and with wall_layout = 2 must
+#    stop with the error "unstructured grids must have wall_layout = 1".
 #
-# Negative controls:
-#  - "nolayout": the layout-1 grid without wall_layout (read as the old
-#    layout: the wall nodes are then evolved interior cells): checks 1, 2
-#    and 3 must fail;
-#  - "badlayout": wall_layout = 2 must stop with an error naming it.
+# Negative control: another outer wall value (bndry_xout) on 2 ranks must
+# fail checks 1 and 2.
 # The test fails if a control is not detected.
 
 import pathlib
@@ -72,6 +69,8 @@ MMS_OPTIONS = (
     "'T:solution=0.5 + gridvar:R * sin(2 * pi * gridvar:Z)'"
 )
 NY = 8
+GRID = "grid_layout1.fci.nc"
+REFUSAL = "unstructured grids must have wall_layout = 1"
 
 
 class TiltedSlab(Slab):
@@ -99,22 +98,19 @@ def make_grids():
         seed=3,
         r_on_walls=True,
     )
-    for layout in (0, 1):
-        make_unstructured_grid(
-            f"grid_layout{layout}.fci.nc",
-            pol,
-            TiltedSlab(),
-            ny=NY,
-            Ly=2 * np.pi,
-            dirichlet_walls=True,
-            wall_layout=layout,
-            k2=False,
-        )
-        # The files really have the two layouts
-        with Dataset(f"grid_layout{layout}.fci.nc") as f:
-            has = int(f["wall_layout"][...]) if "wall_layout" in f.variables else 0
-            assert has == layout, (layout, has)
-            assert int(f["MXG"][...]) == (1 if layout == 1 else 8)
+    make_unstructured_grid(
+        GRID,
+        pol,
+        TiltedSlab(),
+        ny=NY,
+        Ly=2 * np.pi,
+        dirichlet_walls=True,
+        wall_layout=1,
+        k2=False,
+    )
+    with Dataset(GRID) as f:
+        assert int(f["wall_layout"][...]) == 1
+        assert int(f["MXG"][...]) == 1
 
 
 def wall_rank_grid():
@@ -168,9 +164,6 @@ def check_wall_ranks():
     results = [
         (f"{n_inner} inner, {n_evolving} evolving, {n_outer} outer nodes; ranks "
          f"{wall_only} of {nxpe} hold only wall nodes", wall_only == [0, nxpe - 1]),
-        (f"NXPE = {nxpe} beyond the old limit n_evolving / MXG = "
-         f"{n_evolving // max(n_inner, n_outer)}",
-         nxpe > n_evolving // max(n_inner, n_outer)),
         ("parallel and perpendicular parts nonzero",
          np.max(np.abs(ref["par"][ev])) > 0.0 and np.max(np.abs(ref["perp"][ev])) > 0.0),
     ]
@@ -228,14 +221,14 @@ def nowall_grid():
 
 
 def control_grid(kind):
-    """Copy of the layout-1 grid without wall_layout, or with wall_layout = 2"""
+    """Copy of the grid without wall_layout, or with wall_layout = 0 or 2"""
     name = f"grid_{kind}.fci.nc"
-    shutil.copy("grid_layout1.fci.nc", name)
+    shutil.copy(GRID, name)
     with Dataset(name, "a") as f:
         if kind == "nolayout":
             f.renameVariable("wall_layout", "unused_wall_layout")
         else:
-            f["wall_layout"][...] = 2
+            f["wall_layout"][...] = int(kind[-1])
     return name
 
 
@@ -257,29 +250,27 @@ def load(path, grid):
     facts used by the checks"""
     with Dataset(grid) as f:
         cells = np.asarray(f["cell_number"][...]).round().astype(int)
-        mxg = int(f["MXG"][...])
-        layout = int(f["wall_layout"][...]) if "wall_layout" in f.variables else 0
+        kind = np.asarray(f["wall_node"][...]).round().astype(int)
         xt = {d: np.asarray(f[f"{d}_xt_prime"][...]) for d in ("forward", "backward")}
-        if layout == 1:
-            kind = np.asarray(f["wall_node"][...]).round().astype(int)
+        R = np.asarray(f["R"][...])
+        Rt = {d: np.asarray(f[f"{d}_R"][...]) for d in ("forward", "backward")}
     nx = cells.shape[0]
-    if layout == 1:
-        evolving, wall = kind == 0, kind > 0
-    else:
-        evolving = np.zeros(cells.shape, dtype=bool)
-        evolving[mxg : nx - mxg] = True
-        wall = (cells >= 0) & ~evolving
-    out = {"evolving": cells[evolving], "wall": cells[wall], "layout": layout}
+    evolving, wall = kind == 0, kind > 0
+    out = {"evolving": cells[evolving], "wall": cells[wall]}
     for name in ("ddt_T", "T", "par", "perp", "T_yup", "T_ydown"):
         v = collect(name, path=path, xguards=True, yguards=False, info=False)[-1]
         by_cell = np.full(cells.max() + 1, np.nan)
         by_cell[cells[cells >= 0]] = v[cells >= 0]
         out[name] = by_cell
-    # Parallel boundary points (evolving), and wall nodes whose field lines
-    # leave the domain (layout 0 sentinels)
+    # Parallel boundary points (evolving), wall nodes marked as such (none),
+    # and wall nodes whose field lines leave the domain (beyond the walls)
     xidx = np.arange(nx)[:, None, None]
     out["n_par_bndry"] = sum(int(np.sum((xt[d] != xidx) & evolving)) for d in xt)
     out["n_wall_hits"] = sum(int(np.sum((xt[d] != xidx) & wall)) for d in xt)
+    rmin, rmax = R[wall].min(), R[wall].max()
+    out["n_wall_leave"] = sum(
+        int(np.sum(((Rt[d] < rmin - 1e-9) | (Rt[d] > rmax + 1e-9)) & wall)) for d in Rt
+    )
     return out
 
 
@@ -305,7 +296,7 @@ def checks(run_data, ref, label):
             (f"T on all cells (walls set by dirichlet_node): max rel. difference {d:.1e}",
              d <= REL_TOL, "T walls")
         )
-    if run_data["layout"] == 1 or label.startswith("control"):
+    if not label.startswith("control"):
         w = run_data["wall"]
         ok = np.all(run_data["ddt_T"][w] == 0.0)
         results.append((f"ddt == 0 at the {len(w)} wall cells", ok, "ddt walls zero"))
@@ -327,14 +318,12 @@ def test_wall_layout_unstructured():
 
     failures = []
     data = {}
-    for layout in (0, 1):
-        for nproc in (1, 2):
-            path = f"data_layout{layout}_np{nproc}"
-            grid = f"grid_layout{layout}.fci.nc"
-            status, out = run(path, grid, nproc)
-            assert status == 0, out
-            data[(layout, nproc)] = load(path, grid)
-    ref = data[(0, 1)]
+    for nproc in (1, 2):
+        path = f"data_layout1_np{nproc}"
+        status, out = run(path, GRID, nproc)
+        assert status == 0, out
+        data[nproc] = load(path, GRID)
+    ref = data[1]
 
     # The test is not trivial
     ev = ref["evolving"]
@@ -342,34 +331,31 @@ def test_wall_layout_unstructured():
         ("parallel part nonzero", np.max(np.abs(ref["par"][ev])) > 0.0),
         ("perpendicular part nonzero", np.max(np.abs(ref["perp"][ev])) > 0.0),
         (f"{ref['n_par_bndry']} parallel boundary points", ref["n_par_bndry"] > 0),
-        (f"{ref['n_wall_hits']} wall-node field lines leave the domain (layout 0)",
-         ref["n_wall_hits"] > 0),
-        (f"{data[(1, 1)]['n_wall_hits']} in layout 1", data[(1, 1)]["n_wall_hits"] == 0),
-        (f"{data[(1, 1)]['n_par_bndry']} parallel boundary points in layout 1",
-         data[(1, 1)]["n_par_bndry"] == ref["n_par_bndry"]),
+        (f"{ref['n_wall_leave']} wall-node field lines leave the domain",
+         ref["n_wall_leave"] > 0),
+        (f"{ref['n_wall_hits']} wall nodes are parallel boundary points",
+         ref["n_wall_hits"] == 0),
     ]
-    print("reference (layout 0, 1 rank):")
+    print("reference (1 rank):")
     for text, ok in facts:
         print(f"  {text}\t... {'PASS' if ok else 'FAIL'}")
         if not ok:
             failures.append(text)
 
-    for (layout, nproc), d in data.items():
-        if (layout, nproc) != (0, 1):
-            label = f"layout {layout}, {nproc} rank(s)"
-            failures += [f"{label}: {f}" for f in checks(d, ref, label)]
+    failures += [f"1 rank: {f}" for f in checks(ref, ref, "1 rank")]
+    failures += [f"2 ranks: {f}" for f in checks(data[2], ref, "2 ranks")]
 
     # The wall regions by name: bndry_wall_out (same value as bndry_xout) is a
     # recognised option also on the rank without outer wall nodes
-    grid = "grid_layout1.fci.nc"
+    grid = GRID
     status, out = run(
         "data_wall_out", grid, 2, f"'T:bndry_wall_out=dirichlet_node({XOUT_VALUE})'"
     )
     ok = status == 0
     if ok:
         d = load("data_wall_out", grid)
-        ok = np.array_equal(d["T"], data[(1, 2)]["T"], equal_nan=True) and np.array_equal(
-            d["ddt_T"], data[(1, 2)]["ddt_T"], equal_nan=True
+        ok = np.array_equal(d["T"], data[2]["T"], equal_nan=True) and np.array_equal(
+            d["ddt_T"], data[2]["ddt_T"], equal_nan=True
         )
     print(f"bndry_wall_out on 2 ranks: runs, same T and ddt\t... {'PASS' if ok else 'FAIL'}")
     if not ok:
@@ -404,27 +390,32 @@ def test_wall_layout_unstructured():
 
     failures += check_wall_ranks()
 
-    # Negative controls
-    grid = control_grid("nolayout")
-    status, out = run("data_nolayout", grid, 1)
-    # Classified by the wall_node of the layout-1 grid (same positions)
-    found = (
-        checks(load("data_nolayout", "grid_layout1.fci.nc"), ref, "control nolayout")
-        if status == 0
-        else ["crash"]
+    # Check 8: unstructured grids without wall_layout = 1 are refused
+    for kind, found in (
+        ("nolayout", "wall_layout is missing"),
+        ("layout0", "found wall_layout = 0"),
+        ("layout2", "found wall_layout = 2"),
+    ):
+        status, out = run(f"data_{kind}", control_grid(kind), 1)
+        ok = status != 0 and REFUSAL in out and found in out
+        print(f"grid {kind}: stops with '{REFUSAL}' ({found})"
+              f"\t... {'PASS' if ok else 'FAIL'}")
+        if not ok:
+            failures.append(f"grid {kind} not refused")
+
+    # Negative control: another outer wall value on 2 ranks must be detected
+    # by checks 1 and 2
+    status, out = run(
+        "data_control_wall", GRID, 2, "'T:bndry_xout=dirichlet_node(2.5)'"
     )
-    expected = {"ddt evolving", "T walls", "ddt walls zero"}
+    assert status == 0, out
+    found = checks(load("data_control_wall", GRID), ref, "control wall value")
+    expected = {"ddt evolving", "T walls"}
     detected = expected <= set(found)
-    print(f"negative control nolayout: expected {sorted(expected)}, got {sorted(found)}"
-          f"\t... {'PASS' if detected else 'FAIL'}")
+    print(f"negative control wall value: expected {sorted(expected)}, got "
+          f"{sorted(found)}\t... {'PASS' if detected else 'FAIL'}")
     if not detected:
-        failures.append("negative control nolayout not detected")
-    status, out = run("data_badlayout", control_grid("badlayout"), 1)
-    detected = status != 0 and "Unknown wall_layout = 2" in out
-    print(f"negative control badlayout: stops with 'Unknown wall_layout = 2'"
-          f"\t... {'PASS' if detected else 'FAIL'}")
-    if not detected:
-        failures.append("negative control badlayout not detected")
+        failures.append("negative control wall value not detected")
 
     assert not failures, failures
 

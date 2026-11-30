@@ -1,5 +1,5 @@
 // One right-hand-side evaluation on an unstructured grid with Dirichlet
-// walls, read in either wall layout. See test_wall_layout_unstructured.py
+// walls inside the x range. See test_wall_layout_unstructured.py
 
 #include "bout/bout.hxx"
 #include "bout/derivs.hxx"
