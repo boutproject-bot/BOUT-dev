@@ -105,6 +105,9 @@ set(serial_tests_source
     ./mesh/test_parallel_boundary_op.cxx
     ./mesh/test_paralleltransform.cxx
     ./mesh/test_petsc_operators.cxx
+    ./mesh/test_petsc_operators_make_evolving_is.cxx
+    ./mesh/test_petsc_operators_extract_evolving_submatrix.cxx
+    ./mesh/test_petsc_jacobian.cxx
     ./mesh/test_wall_layout.cxx
     ./mesh/test_wall_nodes.cxx
     ./solver/test_fakesolver.cxx
