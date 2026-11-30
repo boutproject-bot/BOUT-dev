@@ -61,9 +61,9 @@ private:
 
 /// Dirichlet boundary condition evaluated at every boundary cell
 ///
-/// Sets each boundary (guard) cell to the boundary function evaluated at
-/// that cell's own position. Used on unstructured FCI meshes, where the
-/// x guard cells hold Dirichlet wall nodes (see Mesh::isUnstructured), so the
+/// Sets each boundary cell to the boundary function evaluated at that cell's
+/// own position. Used on unstructured FCI meshes, where the wall regions
+/// hold the Dirichlet wall nodes (see Mesh::createWallBoundaries), so the
 /// boundary is at the cells themselves, not half way to the interior.
 class BoundaryDirichletNode : public BoundaryOp {
 public:

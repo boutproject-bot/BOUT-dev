@@ -167,9 +167,10 @@ protected:
 ///
 /// The cell space C contains five disjoint subsets of cells, appended in order:
 ///   1. Evolving interior cells (the primary unknowns).
-///   2. Inner radial X-boundary cells: the inner Dirichlet wall nodes, in the
-///      x guard cells or (wall_layout = 1) inside the x range.
-///   3. Outer radial X-boundary cells (outer Dirichlet wall nodes, likewise).
+///   2. Inner radial X-boundary cells: the inner x guard cells with a cell
+///      number (structured meshes) or the inner Dirichlet wall nodes inside
+///      the x range (unstructured meshes, wall_layout = 1).
+///   3. Outer radial X-boundary cells (likewise).
 ///   4. Forward parallel boundary cells (one virtual cell per interior source cell
 ///      whose forward map intersects the radial boundary).
 ///   5. Backward parallel boundary cells (analogous for the backward map).
@@ -181,11 +182,10 @@ protected:
 /// @c mapOwnedInteriorCells iterates only the evolving interior cells (subset 1) and
 /// provides global PETSc row indices, making it suitable for assembling matrices.
 ///
-/// With wall_layout = 1 (grid variable @c wall_node, see Mesh::wallLayout) the wall
-/// nodes inside the x range are subsets 2 and 3, not subset 1, so the cells and
-/// their order are those of the old layout (wall nodes in the x guard cells) for
-/// the same cell_number. A rank that holds only wall nodes has no evolving cells
-/// (and no leg rows), but owns the rows of its wall cells.
+/// On unstructured meshes (grid variable @c wall_node, see Mesh::wallLayout) the
+/// wall nodes inside the x range are subsets 2 and 3, not subset 1; their x
+/// guard cells are padding (no cell number). A rank that holds only wall nodes
+/// has no evolving cells (and no leg rows), but owns the rows of its wall cells.
 class PetscCellMapping : public PetscIndexMapping {
 public:
   /// @brief Construct the cell-space mapping from mesh metadata fields.
@@ -210,7 +210,7 @@ public:
   /// and, if @p wall_node is given, @p wall_node is 0 (no wall node).
   ///
   /// @param cell_number Field3D of stored cell numbers.
-  /// @param wall_node   Optional grid variable wall_node (wall_layout = 1).
+  /// @param wall_node   Optional grid variable wall_node (unstructured meshes).
   /// @returns Region containing the Ind3D indices of all valid interior cells.
   static Region<Ind3D> create_region(const Field3D& cell_number,
                                      const Field3D* wall_node = nullptr);
@@ -222,7 +222,7 @@ public:
   /// number and @p wall_node == 1 (inner wall nodes inside the x range).
   ///
   /// @param cell_number Field3D of stored cell numbers.
-  /// @param wall_node   Optional grid variable wall_node (wall_layout = 1).
+  /// @param wall_node   Optional grid variable wall_node (unstructured meshes).
   /// @returns Region containing the Ind3D indices of valid inner-X boundary cells.
   static Region<Ind3D> create_region_xin(const Field3D& cell_number,
                                          const Field3D* wall_node = nullptr);
@@ -234,7 +234,7 @@ public:
   /// number and @p wall_node == 2 (outer wall nodes inside the x range).
   ///
   /// @param cell_number Field3D of stored cell numbers.
-  /// @param wall_node   Optional grid variable wall_node (wall_layout = 1).
+  /// @param wall_node   Optional grid variable wall_node (unstructured meshes).
   /// @returns Region containing the Ind3D indices of valid outer-X boundary cells.
   static Region<Ind3D> create_region_xout(const Field3D& cell_number,
                                           const Field3D* wall_node = nullptr);
@@ -325,8 +325,8 @@ public:
   makeNeumannOperator(const PetscCellMappingPtr& mapping, BoundaryDirection direction);
 
 private:
-  /// The grid variable wall_node if the mesh of @p cell_number has
-  /// wall_layout = 1, otherwise none.
+  /// The grid variable wall_node if the mesh of @p cell_number is
+  /// unstructured, otherwise none.
   static std::optional<Field3D> readWallNode(const Field3D& cell_number);
   const Field3D* wallNodePtr() const {
     return wall_node.has_value() ? &wall_node.value() : nullptr;
@@ -337,7 +337,7 @@ private:
       forward_cell_number; ///< Stored cell numbers for forward boundary virtual cells.
   Field3D
       backward_cell_number; ///< Stored cell numbers for backward boundary virtual cells.
-  std::optional<Field3D> wall_node; ///< wall_node of the grid (wall_layout = 1).
+  std::optional<Field3D> wall_node; ///< wall_node of the grid (unstructured meshes).
   Region<Ind3D> evolving_region; ///< Interior evolving cells.
   Region<Ind3D> xin_region;      ///< Inner radial X-boundary cells.
   Region<Ind3D> xout_region;     ///< Outer radial X-boundary cells.

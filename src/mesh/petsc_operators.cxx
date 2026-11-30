@@ -92,7 +92,8 @@ Region<Ind3D> PetscCellMapping::create_region(const Field3D& cell_number,
 }
 
 namespace {
-/// Cells of @p region with a cell number, followed by the wall nodes inside
+/// Cells of the x guard region @p region with a cell number (structured
+/// meshes; padding on unstructured meshes), followed by the wall nodes inside
 /// the x range of kind @p kind (1 inner, 2 outer) if @p wall_node is given
 Region<Ind3D> boundaryCells(const Field3D& cell_number, const std::string& region,
                             const Field3D* wall_node, int kind) {
@@ -830,7 +831,7 @@ Field3D PetscOperators::computeYup(const Field3D& f) const {
 
   BOUT_DO_PETSC(VecRestoreArrayRead(leg.raw(), &leg_x));
 
-  // Dirichlet wall nodes inside the x range (wall_layout = 1) have no legs:
+  // Dirichlet wall nodes (unstructured meshes) have no legs:
   // identity slices, so that operators over RGN_NOBNDRY see their values
   if (mesh->wallLayout() == 1) {
     BOUT_FOR_SERIAL(i, mesh->getRegion3D("RGN_WALL_NODES")) { result[i.yp()] = f[i]; }
@@ -871,7 +872,7 @@ Field3D PetscOperators::computeYdown(const Field3D& f) const {
 
   BOUT_DO_PETSC(VecRestoreArrayRead(leg.raw(), &leg_x));
 
-  // Dirichlet wall nodes inside the x range (wall_layout = 1) have no legs:
+  // Dirichlet wall nodes (unstructured meshes) have no legs:
   // identity slices, so that operators over RGN_NOBNDRY see their values
   if (mesh->wallLayout() == 1) {
     BOUT_FOR_SERIAL(i, mesh->getRegion3D("RGN_WALL_NODES")) { result[i.ym()] = f[i]; }

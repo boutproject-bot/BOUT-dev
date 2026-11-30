@@ -1640,8 +1640,8 @@ void Solver::calculate_mms_error(BoutReal t) {
                                       f.var->getMesh(), (f.var)->getLocation(), t);
 
     *(f.MMS_err) = *(f.var) - solution;
-    // Wall nodes inside the x range are not part of the solution (set by
-    // their boundary condition), as wall nodes in the x guard cells
+    // Wall nodes are not part of the solution (set by their boundary
+    // condition)
     if (f.var->getMesh()->wallLayout() == 1) {
       BOUT_FOR(i, f.var->getMesh()->getRegion3D("RGN_WALL_NODES")) {
         (*f.MMS_err)[i] = 0.0;
