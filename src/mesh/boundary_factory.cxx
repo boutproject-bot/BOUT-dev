@@ -1,6 +1,7 @@
 #include "bout/assert.hxx"
 #include "bout/parallel_boundary_op.hxx"
 #include <bout/boundary_factory.hxx>
+#include <bout/boundary_region.hxx>
 #include <bout/boundary_region_iter.hxx>
 #include <bout/boundary_standard.hxx>
 #include <bout/field3d.hxx>
@@ -241,41 +242,27 @@ BoundaryFactory::create(const char* name,
 }
 
 namespace {
-/// On unstructured meshes the x boundary regions may hold Dirichlet wall
-/// nodes (cell_number >= 0; padding cells have -1): the x guard cells, or
-/// with wall_layout = 1 the wall regions inside the x range. Only
-/// dirichlet_node sets them correctly: the other x boundary conditions use
-/// the index neighbours, which are not geometric neighbours on an
-/// unstructured mesh.
+/// The wall regions of an unstructured mesh (BoundaryRegionNodes, see
+/// Mesh::createWallBoundaries) hold Dirichlet wall nodes, which only
+/// dirichlet_node sets correctly: the other x boundary conditions use the
+/// index neighbours, which are not geometric neighbours on an unstructured
+/// mesh. The x guard cells of unstructured meshes are padding.
 BoundaryOpBase* checkWallNodes(const string& varname, const string& set,
                                const std::shared_ptr<BoundaryRegionBase>& region,
                                BoundaryOpBase* op) {
   if ((region->location != BNDRY_XIN && region->location != BNDRY_XOUT)
-      || dynamic_cast<BoundaryDirichletNode*>(op) != nullptr) {
+      || dynamic_cast<BoundaryDirichletNode*>(op) != nullptr
+      || dynamic_cast<const BoundaryRegionNodes*>(region.get()) == nullptr) {
     return op;
   }
-  Mesh* mesh = region->localmesh;
-  if (!mesh->isUnstructured() || !mesh->sourceHasVar("cell_number")) {
-    return op;
-  }
-  Field3D cell_number{mesh};
-  mesh->get(cell_number, "cell_number", -1.0, false);
-  BoundaryRegion* bndry = region->getLegacyPointer();
-  for (bndry->first(); !bndry->isDone(); bndry->next1d()) {
-    for (int i = 0; i < bndry->width; i++) {
-      if (cell_number(bndry->x + (i * bndry->bx), bndry->y + (i * bndry->by), 0) >= 0) {
-        delete op;
-        throw BoutException(
-            "Boundary condition '{:s}' of '{:s}' on the {:s} region: this region of "
-            "the unstructured grid holds Dirichlet wall nodes, which only "
-            "'dirichlet_node(value)' sets correctly. Set bndry_{:s} = "
-            "dirichlet_node(...) for '{:s}'.",
-            set, varname, region->label, region->location == BNDRY_XIN ? "xin" : "xout",
-            varname);
-      }
-    }
-  }
-  return op;
+  delete op;
+  throw BoutException(
+      "Boundary condition '{:s}' of '{:s}' on the {:s} region: this region of "
+      "the unstructured grid holds Dirichlet wall nodes, which only "
+      "'dirichlet_node(value)' sets correctly. Set bndry_{:s} = "
+      "dirichlet_node(...) for '{:s}'.",
+      set, varname, region->label, region->location == BNDRY_XIN ? "xin" : "xout",
+      varname);
 }
 } // namespace
 
