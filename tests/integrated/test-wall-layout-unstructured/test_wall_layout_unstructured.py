@@ -36,7 +36,15 @@
 #    (ddt == 0 there) and their MMS error E_T is 0 (not counted);
 # 6. the test is not trivial: parallel and perpendicular parts are nonzero,
 #    there are parallel boundary points, and wall nodes whose field lines
-#    leave the domain.
+#    leave the domain;
+# 7. ranks that hold only wall nodes (layout 1, a 4 x 8 slab: 8 inner wall,
+#    16 evolving and 8 outer wall nodes per plane, NXPE = 4, so ranks 0 and
+#    3 have no evolving cells and no PETSc leg rows): the run succeeds, and
+#    the time derivative, the parallel part (precomputed PETSc interpolation)
+#    and the perpendicular part (PETSc operator) on the evolving cells and T
+#    on all cells are those on 1 rank (REL_TOL); ddt == 0 and identity slices
+#    at the wall cells. NXPE = 4 is beyond the limit of the old layout
+#    (NXPE <= n_evolving / MXG = 16 / 8 with the walls in the x guards).
 #
 # Negative controls:
 #  - "nolayout": the layout-1 grid without wall_layout (read as the old
@@ -107,6 +115,87 @@ def make_grids():
             has = int(f["wall_layout"][...]) if "wall_layout" in f.variables else 0
             assert has == layout, (layout, has)
             assert int(f["MXG"][...]) == (1 if layout == 1 else 8)
+
+
+def wall_rank_grid():
+    """Layout-1 grid whose first and last quarter of the nodes are wall nodes:
+    with NXPE = 4, ranks 0 and 3 hold only wall nodes"""
+    pol = UnstructuredPoloidalGrid.slab(
+        4,
+        8,
+        1.0,
+        1.0,
+        R0=1.5,
+        jitter=0.2,
+        jitter_dirs="z",
+        periodic_R=False,
+        periodic_Z=True,
+        seed=3,
+        r_on_walls=True,
+    )
+    name = "grid_wall_ranks.fci.nc"
+    make_unstructured_grid(
+        name,
+        pol,
+        TiltedSlab(),
+        ny=NY,
+        Ly=2 * np.pi,
+        dirichlet_walls=True,
+        wall_layout=1,
+        k2=False,
+    )
+    return name
+
+
+def check_wall_ranks():
+    """Check 7: ranks with only wall nodes. Returns the failed checks"""
+    grid = wall_rank_grid()
+    nxpe = 4
+    with Dataset(grid) as f:
+        kind = np.asarray(f["wall_node"][...]).round().astype(int)[1:-1, 0, 0]
+    n_evolving = int(np.sum(kind == 0))
+    n_inner, n_outer = int(np.sum(kind == 1)), int(np.sum(kind == 2))
+    blocks = kind.reshape(nxpe, -1)
+    wall_only = [r for r in range(nxpe) if np.all(blocks[r] > 0)]
+    data = {}
+    for nproc in (1, nxpe):
+        path = f"data_wall_ranks_np{nproc}"
+        status, out = run(path, grid, nproc)
+        assert status == 0, out
+        data[nproc] = load(path, grid)
+    ref, d = data[1], data[nxpe]
+    ev = ref["evolving"]
+    results = [
+        (f"{n_inner} inner, {n_evolving} evolving, {n_outer} outer nodes; ranks "
+         f"{wall_only} of {nxpe} hold only wall nodes", wall_only == [0, nxpe - 1]),
+        (f"NXPE = {nxpe} beyond the old limit n_evolving / MXG = "
+         f"{n_evolving // max(n_inner, n_outer)}",
+         nxpe > n_evolving // max(n_inner, n_outer)),
+        ("parallel and perpendicular parts nonzero",
+         np.max(np.abs(ref["par"][ev])) > 0.0 and np.max(np.abs(ref["perp"][ev])) > 0.0),
+    ]
+    for name in ("ddt_T", "par", "perp"):
+        diff = np.max(np.abs(d[name][ev] - ref[name][ev])) / np.max(np.abs(ref[name][ev]))
+        results.append(
+            (f"{name} on the evolving cells: max rel. difference {diff:.1e} "
+             f"<= {REL_TOL:.0e}", diff <= REL_TOL)
+        )
+    cells = np.concatenate([ev, ref["wall"]])
+    diff = np.max(np.abs(d["T"][cells] - ref["T"][cells])) / np.max(np.abs(ref["T"][cells]))
+    results.append((f"T on all cells: max rel. difference {diff:.1e}", diff <= REL_TOL))
+    w = d["wall"]
+    results.append((f"ddt == 0 at the {len(w)} wall cells", np.all(d["ddt_T"][w] == 0.0)))
+    results.append(
+        ("identity parallel slices at the wall cells",
+         np.all(d["T_yup"][w] == d["T"][w]) and np.all(d["T_ydown"][w] == d["T"][w]))
+    )
+    print(f"wall-only ranks (layout 1, NXPE = {nxpe} vs 1 rank):")
+    failures = []
+    for text, ok in results:
+        print(f"  {text}\t... {'PASS' if ok else 'FAIL'}")
+        if not ok:
+            failures.append(f"wall-only ranks: {text}")
+    return failures
 
 
 def nowall_grid():
@@ -312,6 +401,8 @@ def test_wall_layout_unstructured():
         print(f"  {text}\t... {'PASS' if ok else 'FAIL'}")
         if not ok:
             failures.append(f"MMS: {text}")
+
+    failures += check_wall_ranks()
 
     # Negative controls
     grid = control_grid("nolayout")
