@@ -292,7 +292,12 @@ In brief:
   their own values, and they are never parallel boundary points. Cell numbers and matrices are the same as for the default
   layout (``wall_layout`` absent or 0); restart files of the two layouts
   are not interchangeable (``nx`` differs). Other values of
-  ``wall_layout`` stop with an error.
+  ``wall_layout`` stop with an error. The PETSc cell mapping
+  (``PetscCellMapping``) treats them as the inner and outer x boundary
+  cells, as in the default layout, so its evolving cells are those of
+  ``RGN_EVOLVING``; a processor may hold only wall nodes (then it has no
+  evolving cells). Norms and sums over the evolving cells should use
+  ``RGN_EVOLVING`` rather than ``RGN_NOBNDRY``.
 
 Because x and z are index coordinates, input expressions should use the
 grid geometry instead (an expression in x or z for a field stops with an

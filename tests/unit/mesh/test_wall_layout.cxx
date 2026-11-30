@@ -1,5 +1,7 @@
 #include "gtest/gtest.h"
 
+#include "bout/build_defines.hxx"
+
 #include "bout/boundary_factory.hxx"
 #include "bout/boundary_op.hxx"
 #include "bout/boundary_region.hxx"
@@ -8,6 +10,9 @@
 #include "bout/field2d.hxx"
 #include "bout/field3d.hxx"
 #include "bout/options.hxx"
+#if BOUT_HAS_PETSC
+#include "bout/petsc_operators.hxx"
+#endif
 
 #include "fake_mesh_fixture.hxx"
 
@@ -16,6 +21,7 @@
 #include <string>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 // The unit tests use the global mesh
 using namespace bout::globals;
@@ -213,6 +219,45 @@ TEST_F(WallLayoutTest, MissingWallNodeThrows) {
   static_cast<FakeMesh*>(mesh)->setGridDataSource(new FakeGridDataSource(without));
   EXPECT_THROW(mesh->createWallBoundaries(), BoutException);
 }
+
+#if BOUT_HAS_PETSC
+/// PETSc cell mapping: the wall nodes inside the x range are the inner and
+/// outer X-boundary cells, not evolving cells, so the local rows are those of
+/// the old layout (evolving cells, inner walls, outer walls) for the same
+/// cell_number
+TEST_F(WallLayoutTest, PetscCellMappingSplitsWallNodes) {
+  Field3D cell_number{mesh};
+  mesh->get(cell_number, "cell_number", -1.0, false);
+  const Field3D no_cells{-1.0, mesh};
+  const PetscCellMapping mapping(cell_number, no_cells, no_cells, 8);
+  EXPECT_EQ(mapping.localSize(), 8);
+
+  std::vector<std::tuple<int, int, int>> interior;
+  mapping.mapOwnedInteriorCells([&](PetscInt row, const Ind3D& i, int stored) {
+    EXPECT_EQ(row, static_cast<PetscInt>(interior.size()));
+    interior.emplace_back(i.x(), i.y(), stored);
+  });
+  const std::vector<std::tuple<int, int, int>> expected_interior{
+      {2, 1, 0}, {2, 2, 1}, {3, 1, 2}, {3, 2, 3}};
+  EXPECT_EQ(interior, expected_interior);
+
+  std::vector<std::pair<int, int>> field;
+  mapping.mapLocalField([&](PetscInt row, const Ind3D& i) {
+    EXPECT_EQ(row, static_cast<PetscInt>(field.size()));
+    field.emplace_back(i.x(), i.y());
+  });
+  const std::vector<std::pair<int, int>> expected_field{
+      {2, 1}, {2, 2}, {3, 1}, {3, 2}, {1, 1}, {1, 2}, {4, 1}, {4, 2}};
+  EXPECT_EQ(field, expected_field);
+
+  const std::vector<int> expected_stored{0, 1, 2, 3, 4, 5, 6, 7};
+  EXPECT_EQ(mapping.localStoredIndices(), expected_stored);
+
+  // Without wall_node the wall nodes are evolving cells
+  EXPECT_EQ(PetscCellMapping::create_region(cell_number).size(), 8);
+  EXPECT_EQ(PetscCellMapping::create_region_xin(cell_number).size(), 0);
+}
+#endif
 
 /// Layout 0 (wall_layout absent): no wall regions inside the x range, and
 /// RGN_EVOLVING is RGN_NOBNDRY

@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -79,46 +80,67 @@ void PetscIndexMapping::buildPermutation(PetscInt nlocal, PetscInt nglobal,
       MatTranspose(mat_stored_to_petsc, MAT_INITIAL_MATRIX, &mat_petsc_to_stored));
 }
 
-Region<Ind3D> PetscCellMapping::create_region(const Field3D& cell_number) {
+Region<Ind3D> PetscCellMapping::create_region(const Field3D& cell_number,
+                                              const Field3D* wall_node) {
   Region<Ind3D>::RegionIndices indices;
   BOUT_FOR_SERIAL(i, cell_number.getRegion("RGN_NOBNDRY")) {
-    if (cell_number[i] >= 0) {
+    if (cell_number[i] >= 0 and (wall_node == nullptr or ROUND((*wall_node)[i]) == 0)) {
       indices.push_back(i);
     }
   }
   return Region<Ind3D>(indices);
 }
 
-Region<Ind3D> PetscCellMapping::create_region_xin(const Field3D& cell_number) {
+namespace {
+/// Cells of @p region with a cell number, followed by the wall nodes inside
+/// the x range of kind @p kind (1 inner, 2 outer) if @p wall_node is given
+Region<Ind3D> boundaryCells(const Field3D& cell_number, const std::string& region,
+                            const Field3D* wall_node, int kind) {
   Region<Ind3D>::RegionIndices indices;
-  const auto& region = cell_number.getRegion("RGN_INNER_X");
-  BOUT_FOR_SERIAL(i, region) {
+  BOUT_FOR_SERIAL(i, cell_number.getRegion(region)) {
     if (cell_number[i] >= 0) {
       indices.push_back(i);
+    }
+  }
+  if (wall_node != nullptr) {
+    BOUT_FOR_SERIAL(i, cell_number.getRegion("RGN_NOBNDRY")) {
+      if (cell_number[i] >= 0 and ROUND((*wall_node)[i]) == kind) {
+        indices.push_back(i);
+      }
     }
   }
   return Region<Ind3D>(indices);
 }
+} // namespace
 
-Region<Ind3D> PetscCellMapping::create_region_xout(const Field3D& cell_number) {
-  Region<Ind3D>::RegionIndices indices;
-  const auto& region = cell_number.getRegion("RGN_OUTER_X");
-  BOUT_FOR_SERIAL(i, region) {
-    if (cell_number[i] >= 0) {
-      indices.push_back(i);
-    }
+Region<Ind3D> PetscCellMapping::create_region_xin(const Field3D& cell_number,
+                                                  const Field3D* wall_node) {
+  return boundaryCells(cell_number, "RGN_INNER_X", wall_node, 1);
+}
+
+Region<Ind3D> PetscCellMapping::create_region_xout(const Field3D& cell_number,
+                                                   const Field3D* wall_node) {
+  return boundaryCells(cell_number, "RGN_OUTER_X", wall_node, 2);
+}
+
+std::optional<Field3D> PetscCellMapping::readWallNode(const Field3D& cell_number) {
+  Mesh* mesh = cell_number.getMesh();
+  if (mesh == nullptr or mesh->wallLayout() != 1) {
+    return std::nullopt;
   }
-  return Region<Ind3D>(indices);
+  Field3D wall_node{mesh};
+  mesh->get(wall_node, "wall_node", -1.0, false);
+  return wall_node;
 }
 
 PetscCellMapping::PetscCellMapping(const Field3D& cell_number,
                                    const Field3D& forward_cell_number,
                                    const Field3D& backward_cell_number, int total_cells)
     : cell_number(cell_number), forward_cell_number(forward_cell_number),
-      backward_cell_number(backward_cell_number),
-      evolving_region(create_region(cell_number)),
-      xin_region(create_region_xin(cell_number)),
-      xout_region(create_region_xout(cell_number)),
+      backward_cell_number(backward_cell_number), wall_node(readWallNode(cell_number)),
+      evolving_region(create_region(cell_number, wallNodePtr())),
+      xin_region(create_region_xin(cell_number, wallNodePtr())),
+      xout_region(create_region_xout(cell_number, wallNodePtr())),
       yup_region(create_region(forward_cell_number)),
       ydown_region(create_region(backward_cell_number)) {
   std::vector<int> local_indices;
