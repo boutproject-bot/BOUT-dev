@@ -527,8 +527,8 @@ TEST_F(BoutMeshTest, ChooseProcessorSplitNYPE) {
   EXPECT_EQ(mesh.getNYPE(), 4);
 }
 
-// Unstructured grids (unstructured = 1) need at least MXG evolving nodes per
-// processor in x: 16 nodes and MXG = 5 allow NXPE = 1 or 2 only
+// Unstructured grids (unstructured = 1) have no extra limit on NXPE: the
+// same check as structured grids (MXG nodes per processor)
 TEST_F(BoutMeshTest, UnstructuredNXPETooLarge) {
   WithQuietOutput info{output_info};
   Options options{{"NXPE", 4}};
@@ -539,9 +539,8 @@ TEST_F(BoutMeshTest, UnstructuredNXPETooLarge) {
   mesh.setDerivedGridSizes();
 
   EXPECT_THAT([&]() { mesh.topology(); },
-              ::testing::ThrowsMessage<BoutException>(::testing::AllOf(
-                  ::testing::HasSubstr("needs at least MXG nodes per processor"),
-                  ::testing::HasSubstr("NXPE must be at most 2"))));
+              ::testing::ThrowsMessage<BoutException>(
+                  ::testing::HasSubstr("Grid X size must be >= guard cell size")));
 }
 
 TEST_F(BoutMeshTest, StructuredNXPETooLarge) {
@@ -566,12 +565,12 @@ TEST_F(BoutMeshTest, FindProcessorSplitUnstructured) {
   structured.findProcessorSplit();
   EXPECT_EQ(structured.getNXPE(), 4);
 
-  // Unstructured: at most 2, to keep MXG = 5 nodes per processor
+  // Unstructured: the same split (no extra limit)
   BoutMeshExposer mesh(26, 8, 1, 5, 1, 8);
   mesh.setGridDataSource(new FakeGridDataSource({{"unstructured", 1}}));
   mesh.findProcessorSplit();
-  EXPECT_EQ(mesh.getNXPE(), 2);
-  EXPECT_EQ(mesh.getNYPE(), 4);
+  EXPECT_EQ(mesh.getNXPE(), 4);
+  EXPECT_EQ(mesh.getNYPE(), 2);
 }
 
 struct FindProcessorParameters {
