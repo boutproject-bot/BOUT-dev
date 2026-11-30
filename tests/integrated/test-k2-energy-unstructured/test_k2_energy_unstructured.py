@@ -2,7 +2,8 @@
 # variable coefficient on a gmsh grid with centroid unknowns and walls:
 #
 # * grid: zoidberg gmsh_planes, a perturbed ellipse that changes from plane
-#   to plane, Dirichlet wall nodes (dirichlet_walls=True), centroid unknowns
+#   to plane, Dirichlet wall nodes (dirichlet_walls=True) inside the x range
+#   (wall_layout = 1, grid variable wall_node), centroid unknowns
 #   (the default of gmsh_planes), so zoidberg writes the K2 matrices by
 #   default (k2="auto"). Open field lines (walls_y=True) in a tilted,
 #   sheared slab field: field lines end on the y walls and on the side wall,
@@ -34,12 +35,13 @@
 #    W^-1/2 (W L + L^T W)/2 W^-1/2 must be <= 1e-10 times its spectral
 #    radius. L is assembled column by column from the operator (dense,
 #    written by the test program). K2 has no discrete energy estimate, so
-#    this is a numerical check on this grid only. Measured (2026-11-29):
-#    max eigenvalue / spectral radius = -2.1e-2; the wall-flux identity
+#    this is a numerical check on this grid only. Measured (2026-11-30):
+#    max eigenvalue / spectral radius = -2.0e-2; the wall-flux identity
 #    holds to round-off, and leaving out the Dirichlet wall nodes (which
 #    receive part of the interior flux) would miss about 1.4e-2 of it.
-# 3. The results on 2 ranks (split in y) are those on 1 rank: integrals and
-#    the spectrum of check 2 to 1e-10 relative.
+# 3. The results on 2 ranks (split in y, NXPE = 1) are those on 1 rank:
+#    integrals and the spectrum of check 2 to 1e-10 relative. (Splits in x,
+#    with ranks that hold only wall nodes: test-k2-walls-unstructured.)
 #
 # Negative controls (1 rank): copies of the grid with broken K2 matrices
 # that still pass the conservation check of the K2 loader (interior
@@ -84,7 +86,9 @@ def make_grid(filename):
         )
         for j in range(NY)
     ]
-    planes = gmsh_planes(outers, mesh_size=MESH_SIZE, dirichlet_walls=True)
+    planes = gmsh_planes(
+        outers, mesh_size=MESH_SIZE, dirichlet_walls=True, wall_layout=1
+    )
     field = Slab(By=1.0, Bz=0.05, xcentre=0.0, Bzprime=0.1)
     grid, data, stats = make_unstructured_grid(
         filename,
@@ -95,6 +99,7 @@ def make_grid(filename):
         yperiodic=False,
         walls_y=True,
         dirichlet_walls=True,
+        wall_layout=1,
     )
     assert all(p.centroid_dofs for p in planes)
     print(
@@ -132,7 +137,7 @@ def run(path, grid, nproc):
     start = time.time()
     status, out = launch_safe(
         f"./test_k2_energy_unstructured -d {path} mesh:file={grid} "
-        f"matrix_file={matrix}",
+        f"matrix_file={matrix} NXPE=1",
         nproc=nproc,
         pipe=True,
     )
@@ -148,23 +153,12 @@ def get(name, path):
 
 def check_conservation(path):
     """Returns (relative error with the wall flux, relative no-flux integral)"""
-    mxg = int(collect("MXG", path=path, info=False))
     dV = get("dV", path)
-    cells = get("cell_number", path)
-    nx = dV.shape[0]
-    evolving = np.zeros(dV.shape, dtype=bool)
-    evolving[mxg : nx - mxg] = True
-    # Dirichlet wall nodes: the x guard cells, each cell once (guard cells
-    # without a wall node repeat a node: cell number already counted)
-    wall = np.zeros(dV.shape, dtype=bool)
-    for y in range(dV.shape[1]):
-        for z in range(dV.shape[2]):
-            seen = set(cells[mxg : nx - mxg, y, z].round().astype(int))
-            for x in list(range(nx - mxg, nx)) + list(range(mxg)):
-                c = int(round(cells[x, y, z]))
-                if c >= 0 and c not in seen:
-                    seen.add(c)
-                    wall[x, y, z] = True
+    kind = get("wall_node", path).round().astype(int)
+    # Evolving cells and Dirichlet wall nodes (inside the x range); the x
+    # guard cells are padding
+    evolving = kind == 0
+    wall = kind > 0
     cells_used = evolving | wall
     div = get("div_k2_bndry", path)
     div0 = get("div_k2_nobndry", path)
@@ -200,8 +194,7 @@ def checks(path, label):
     """Returns (dict of measured values, list of failed checks)"""
     failures = []
     kappa = get("kappa", path)
-    mxg = int(collect("MXG", path=path, info=False))
-    k_ev = kappa[mxg:-mxg]
+    k_ev = kappa[get("wall_node", path).round().astype(int) == 0]
     ratio = k_ev.max() / k_ev.min()
     rel, rel0, integral, wall_flux = check_conservation(path)
     n, eig = spectrum(path)

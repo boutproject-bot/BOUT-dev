@@ -29,12 +29,12 @@ Field3D k2Conduction(const Field3D& K, const Field3D& f, bool bndry_flux) {
 
 /// Dense matrix A_ij = (L e_j)_i of L u = Div_par(K Grad_par u) (K2,
 /// bndry_flux = true) on the evolving cells, u = 0 on all walls: the
-/// Dirichlet wall nodes (x guard cells) and the parallel walls (boundary
+/// Dirichlet wall nodes (RGN_WALL_NODES) and the parallel walls (boundary
 /// value 0). Written by rank 0 to @p filename (int64 N, then dV[N], then A
-/// row-major), the evolving cells numbered rank by rank in RGN_NOBNDRY order.
+/// row-major), the evolving cells numbered rank by rank in RGN_EVOLVING order.
 void writeOperatorMatrix(Mesh* mesh, const Field3D& K, const Field3D& dV,
                          const std::string& filename) {
-  const auto& region = mesh->getRegion3D("RGN_NOBNDRY");
+  const auto& region = mesh->getRegion3D("RGN_EVOLVING");
   const auto& indices = region.getIndices();
   const int n_local = static_cast<int>(indices.size());
   const int nproc = BoutComm::size();
@@ -124,11 +124,11 @@ int main(int argc, char** argv) {
     dump["kappa"] = K;
     dump["T"] = T;
     dump["dV"] = par->dV;
-    dump["cell_number"] = [&]() {
-      Field3D cells{mesh};
-      mesh->get(cells, "cell_number", -1.0, false);
-      return cells;
-    }();
+    for (const std::string name : {"cell_number", "wall_node"}) {
+      Field3D value{mesh};
+      mesh->get(value, name, -1.0, false);
+      dump[name] = value;
+    }
 
     // K2 divergence with and without the flux through the parallel walls
     dump["div_k2_bndry"] = k2Conduction(K, T, true);
