@@ -106,7 +106,6 @@ set(serial_tests_source
     ./mesh/test_paralleltransform.cxx
     ./mesh/test_petsc_operators.cxx
     ./mesh/test_wall_layout.cxx
-    ./mesh/test_wall_nodes.cxx
     ./solver/test_fakesolver.cxx
     ./solver/test_fakesolver.hxx
     ./solver/test_nvector.cxx

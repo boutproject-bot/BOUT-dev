@@ -28,6 +28,8 @@
 #include <bout/vector2d.hxx>
 #include <bout/vector3d.hxx>
 
+#include <fmt/format.h>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -372,14 +374,21 @@ int Mesh::wallLayout() {
     if (source == nullptr) {
       return 0;
     }
-    int layout{0};
-    if (isUnstructured() and sourceHasVar("wall_layout")) {
-      get(layout, "wall_layout", 0);
+    if (!isUnstructured()) {
+      wall_layout = 0;
+      return 0;
     }
-    if (layout != 0 and layout != 1) {
-      throw BoutException("Unknown wall_layout = {:d} in the grid (0: Dirichlet wall "
-                          "nodes in the x guard cells, 1: inside the x range)",
-                          layout);
+    int layout{-1};
+    const bool has_layout = sourceHasVar("wall_layout");
+    if (has_layout) {
+      get(layout, "wall_layout", -1);
+    }
+    if (layout != 1) {
+      throw BoutException(
+          "unstructured grids must have wall_layout = 1; regenerate the grid with the "
+          "current zoidberg ({:s})",
+          has_layout ? fmt::format("found wall_layout = {:d}", layout)
+                     : std::string("wall_layout is missing"));
     }
     wall_layout = layout;
   }
@@ -390,14 +399,9 @@ void Mesh::createWallBoundaries() {
   if (!isUnstructured()) {
     return;
   }
-  if (wallLayout() == 0) {
-    // Wall nodes, if any, are in the x guard cells
-    addRegion3D("RGN_EVOLVING", getRegion3D("RGN_NOBNDRY"));
-    addRegion2D("RGN_EVOLVING", getRegion2D("RGN_NOBNDRY"));
-    return;
-  }
+  wallLayout(); // Refuses grids without wall_layout = 1
   if (!sourceHasVar("wall_node")) {
-    throw BoutException("The grid has wall_layout = 1 but no wall_node");
+    throw BoutException("The unstructured grid has no wall_node");
   }
   Field3D wall_node{this};
   get(wall_node, "wall_node", -1.0, false);
