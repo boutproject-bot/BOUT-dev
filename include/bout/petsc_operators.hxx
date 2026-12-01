@@ -26,6 +26,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <exception>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -167,8 +168,10 @@ protected:
 ///
 /// The cell space C contains five disjoint subsets of cells, appended in order:
 ///   1. Evolving interior cells (the primary unknowns).
-///   2. Inner radial X-boundary cells.
-///   3. Outer radial X-boundary cells.
+///   2. Inner radial X-boundary cells: the inner x guard cells with a cell
+///      number (structured meshes) or the inner Dirichlet wall nodes inside
+///      the x range (unstructured meshes, wall_layout = 1).
+///   3. Outer radial X-boundary cells (likewise).
 ///   4. Forward parallel boundary cells (one virtual cell per interior source cell
 ///      whose forward map intersects the radial boundary).
 ///   5. Backward parallel boundary cells (analogous for the backward map).
@@ -179,6 +182,11 @@ protected:
 ///
 /// @c mapOwnedInteriorCells iterates only the evolving interior cells (subset 1) and
 /// provides global PETSc row indices, making it suitable for assembling matrices.
+///
+/// On unstructured meshes (grid variable @c wall_node, see Mesh::wallLayout) the
+/// wall nodes inside the x range are subsets 2 and 3, not subset 1; their x
+/// guard cells are padding (no cell number). A rank that holds only wall nodes
+/// has no evolving cells (and no leg rows), but owns the rows of its wall cells.
 class PetscCellMapping : public PetscIndexMapping {
 public:
   /// @brief Construct the cell-space mapping from mesh metadata fields.
@@ -199,27 +207,38 @@ public:
 
   /// @brief Build the region of evolving interior cells from a cell-number field.
   ///
-  /// Iterates RGN_NOBNDRY and retains indices where @p cell_number is non-negative.
+  /// Iterates RGN_NOBNDRY and retains indices where @p cell_number is non-negative
+  /// and, if @p wall_node is given, @p wall_node is 0 (no wall node).
   ///
   /// @param cell_number Field3D of stored cell numbers.
+  /// @param wall_node   Optional grid variable wall_node (unstructured meshes).
   /// @returns Region containing the Ind3D indices of all valid interior cells.
-  static Region<Ind3D> create_region(const Field3D& cell_number);
+  static Region<Ind3D> create_region(const Field3D& cell_number,
+                                     const Field3D* wall_node = nullptr);
 
   /// @brief Build the region of inner radial X-boundary cells.
   ///
-  /// Iterates RGN_INNER_X and retains indices where @p cell_number is non-negative.
+  /// Iterates RGN_INNER_X and retains indices where @p cell_number is non-negative,
+  /// followed, if @p wall_node is given, by the cells of RGN_NOBNDRY with a cell
+  /// number and @p wall_node == 1 (inner wall nodes inside the x range).
   ///
   /// @param cell_number Field3D of stored cell numbers.
+  /// @param wall_node   Optional grid variable wall_node (unstructured meshes).
   /// @returns Region containing the Ind3D indices of valid inner-X boundary cells.
-  static Region<Ind3D> create_region_xin(const Field3D& cell_number);
+  static Region<Ind3D> create_region_xin(const Field3D& cell_number,
+                                         const Field3D* wall_node = nullptr);
 
   /// @brief Build the region of outer radial X-boundary cells.
   ///
-  /// Iterates RGN_OUTER_X and retains indices where @p cell_number is non-negative.
+  /// Iterates RGN_OUTER_X and retains indices where @p cell_number is non-negative,
+  /// followed, if @p wall_node is given, by the cells of RGN_NOBNDRY with a cell
+  /// number and @p wall_node == 2 (outer wall nodes inside the x range).
   ///
   /// @param cell_number Field3D of stored cell numbers.
+  /// @param wall_node   Optional grid variable wall_node (unstructured meshes).
   /// @returns Region containing the Ind3D indices of valid outer-X boundary cells.
-  static Region<Ind3D> create_region_xout(const Field3D& cell_number);
+  static Region<Ind3D> create_region_xout(const Field3D& cell_number,
+                                          const Field3D* wall_node = nullptr);
 
   /// @brief Iterate over locally owned evolving interior cells, providing global
   ///        PETSc row indices.
@@ -338,11 +357,19 @@ public:
   makeNeumannOperator(const PetscCellMappingPtr& mapping, BoundaryDirection direction);
 
 private:
+  /// The grid variable wall_node if the mesh of @p cell_number is
+  /// unstructured, otherwise none.
+  static std::optional<Field3D> readWallNode(const Field3D& cell_number);
+  const Field3D* wallNodePtr() const {
+    return wall_node.has_value() ? &wall_node.value() : nullptr;
+  }
+
   Field3D cell_number; ///< Stored cell numbers for interior/X-boundary cells.
   Field3D
       forward_cell_number; ///< Stored cell numbers for forward boundary virtual cells.
   Field3D
       backward_cell_number; ///< Stored cell numbers for backward boundary virtual cells.
+  std::optional<Field3D> wall_node; ///< wall_node of the grid (unstructured meshes).
   Region<Ind3D> evolving_region; ///< Interior evolving cells.
   Region<Ind3D> xin_region;      ///< Inner radial X-boundary cells.
   Region<Ind3D> xout_region;     ///< Outer radial X-boundary cells.
@@ -553,7 +580,8 @@ PetscCellVector makePetscCellVector(const PetscCellMappingPtr& mapping,
 ///
 /// Reverses @ref makePetscCellVector: interior and X-boundary values are written to
 /// @c result, forward boundary values to @c result.yup(), and backward boundary
-/// values to @c result.ydown().
+/// values to @c result.ydown(). Cells outside the mapping (guard cells, wall
+/// nodes, padding) are zero in all three.
 ///
 /// @param vec       Source vector; must use a PetscCellMapping.
 /// @param prototype Field3D whose mesh, coordinates, and metadata are copied to
@@ -1087,13 +1115,48 @@ public:
     /// Flux-reconstructed conservative divergence ("K2"), C ← L+:
     /// drop-in replacement for Div_minus (same sign and scaling, boundary
     /// legs included). Read from the grid file (k2_forward_rows/columns/
-    /// weights) when present, otherwise empty.
-    std::optional<PetscForwardToCellOperator> Div_minus_k2;
+    /// weights) on first use, i.e. by the first call of @ref hasK2 or of a
+    /// K2 operator; empty before that and if the grid has no K2 matrices.
+    mutable std::optional<PetscForwardToCellOperator> Div_minus_k2;
     /// K2 divergence C ← L-, replacing Div_plus (k2_backward_*).
-    std::optional<PetscBackwardToCellOperator> Div_plus_k2;
+    mutable std::optional<PetscBackwardToCellOperator> Div_plus_k2;
 
-    /// True if the grid provides the K2 divergence matrices.
-    bool hasK2() const { return Div_minus_k2.has_value() and Div_plus_k2.has_value(); }
+    /// Leg quantities of this mesh needed to read the K2 matrices, kept by
+    /// @ref getParallel if the grid has them until they are read
+    struct K2Source {
+      /// The operators that assembled this Parallel. Lifetime requirement:
+      /// they must not be destroyed or moved before the first hasK2 / K2
+      /// operator call of this Parallel (as in Cache, which releases Parallel
+      /// first); otherwise this pointer dangles.
+      const PetscOperators* operators;
+      /// dV_leg / dl on the legs (scale of the conservation check)
+      PetscForwardLegVector scale_plus;
+      PetscBackwardLegVector scale_minus;
+      /// 1 / dl of this mesh on the legs
+      PetscForwardLegVector inv_dl_plus;
+      PetscBackwardLegVector inv_dl_minus;
+      /// Parallel length dy * sqrt(g_22) of the mesh (with boundary values),
+      /// used where the grid file has no dy or g_22
+      Field3D dl;
+    };
+    /// Set while the K2 matrices of the grid are not yet read; null if the
+    /// grid has none or they have been read
+    mutable std::shared_ptr<const K2Source> k2_source;
+    /// Error of a failed K2 load: later uses rethrow it without reading
+    /// the matrices again. Null if there was no error.
+    mutable std::exception_ptr k2_error;
+
+    /// True if the grid provides the K2 divergence matrices. Reads them and
+    /// checks their consistency with this grid on the first call, so that
+    /// grids whose K2 matrices are not used never read them. Collective (PETSc
+    /// matrix assembly): call on all processors, as the K2 operators.
+    /// A failed load is remembered: later calls rethrow the same error
+    /// without reading again, and Div_minus_k2 / Div_plus_k2 stay unset.
+    /// Not thread-safe (mutates members): call outside OpenMP regions.
+    /// The PetscOperators that produced this Parallel must outlive the
+    /// first call (see K2Source::operators, getParallel).
+    /// @throws BoutException if the matrices are inconsistent with the grid
+    bool hasK2() const;
 
     /// @brief Parallel diffusion Div_par(K * Grad_par(f)) with the K2
     /// divergence: as @ref Div_par_K_Grad_par (same leg fluxes, boundary
@@ -1121,6 +1184,10 @@ public:
   /// Intermediate Field3D quantities (dl, dV) are computed from the mesh
   /// coordinates and boundary conditions are applied before use.
   ///
+  /// @note If the grid has K2 matrices, the returned Parallel keeps a pointer
+  /// to this PetscOperators until the K2 matrices are loaded (first
+  /// Parallel::hasK2 or K2 operator call): this object must not be destroyed
+  /// or moved before then.
   /// @returns A @ref Parallel struct containing all assembled operators.
   Parallel getParallel() const;
 
@@ -1146,14 +1213,11 @@ public:
   };
 
 private:
-  /// Read the K2 divergence matrices (if any) into @p par and check their
-  /// conservation; @p scale_plus / @p scale_minus are dV_leg / dl.
-  /// @p length_plus / @p length_minus convert the 1/dl in the stored weights
-  /// (lengths of the grid file metric) to this mesh: dl_file / dl_mesh per leg.
-  void loadK2(Parallel& par, const PetscForwardLegVector& scale_plus,
-              const PetscBackwardLegVector& scale_minus,
-              const PetscForwardLegVector& length_plus,
-              const PetscBackwardLegVector& length_minus) const;
+  /// Read the K2 divergence matrices of the grid into @p par and check
+  /// their conservation (called by Parallel::hasK2 on first use). The 1/dl
+  /// in the stored weights (lengths of the grid file metric) are converted
+  /// to this mesh: dl_file / dl_mesh per leg.
+  void loadK2(const Parallel& par, const Parallel::K2Source& source) const;
 
   /// Read one K2 CSR matrix (k2_<direction>_rows/columns/weights)
   template <typename Operator>

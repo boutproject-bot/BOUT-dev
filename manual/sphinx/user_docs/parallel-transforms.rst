@@ -226,10 +226,10 @@ Python module, whose docstring describes the grid-file contract in full.
 In brief:
 
 - The nodes of each poloidal plane are stored along x, and ``nz = 1``
-  (``nx = n_nodes + 2*MXG``, ``MYG = 1``). Without perpendicular walls
-  ``MXG = 1`` and the x guard cells are padding, not used by any
-  unstructured operator; with Dirichlet walls they hold the wall nodes
-  (see below). Index neighbours in
+  (``nx = n_nodes + 2*MXG``, ``MXG = 1``, ``MYG = 1``). The x guard
+  cells are padding, not used by any unstructured operator; Dirichlet
+  wall nodes, if any, are inside the x range (see below). Index
+  neighbours in
   x and z are therefore *not* geometric neighbours, so operators that use
   x/z index stencils (e.g. ``DDX``, ``Delp2``, Laplacian inversions) are
   not valid on these meshes.
@@ -258,41 +258,38 @@ In brief:
   ``dagp_us_left/right`` and ``dagp_us_flowR/flowZ`` matrices (older grids
   without them throw on upwinding and return zero flows).
 
+- The grid integer ``wall_layout`` must be 1: grids without it, or with
+  another value (written by older zoidberg versions, which stored the wall
+  nodes in the x guard cells), are refused when the mesh is loaded;
+  regenerate them with the current zoidberg.
 - Perpendicular Dirichlet walls: grids generated with
-  ``dirichlet_walls=True`` store the wall nodes in the x guard cells
-  (``MXG`` = number of wall nodes per side). The walls can have any shape,
-  for example flux surfaces or the boundary of a gmsh mesh. Wall nodes are
-  not evolved; set them with the ``dirichlet_node`` boundary condition,
-  which evaluates the value at each guard cell (``dirichlet`` would place
-  the boundary half way to the neighbouring x index, which is not a
-  geometric neighbour here). Any other x boundary condition read from the
-  input for such a region, including the default ``dirichlet`` and
-  modifiers around ``dirichlet_node``, stops with an error.
-  Because ``MXG`` guard cells are exchanged
-  between processors, ``NXPE > 1`` needs at least ``MXG`` evolving nodes
-  per processor: the automatic processor split respects this, and an
-  explicit ``NXPE`` that violates it stops at start-up and names an upper
-  bound for ``NXPE``.
-- Wall nodes inside the x range: grids with the grid integer
-  ``wall_layout = 1`` (zoidberg ``wall_layout=1``) keep the wall nodes in
-  ``xstart..xend`` (inner walls, evolving nodes, outer walls) with
-  ``MXG = 1``, so ``NXPE`` only has to divide the number of nodes. The
-  grid variable ``wall_node`` marks them (0 evolving node, 1 inner wall, 2
-  outer wall; the same at every z). They form the boundary regions
-  ``wall_in`` and ``wall_out`` (locations ``xin`` and ``xout``, so
-  ``bndry_xin`` and ``bndry_xout``, or ``bndry_wall_in`` and
-  ``bndry_wall_out``, set them, with the same ``dirichlet_node`` rule) and
-  the region ``RGN_WALL_NODES``; ``RGN_EVOLVING`` is ``RGN_NOBNDRY``
-  without them. They are part of the solver state, but their time
-  derivatives are set to zero after the right-hand side in
-  ``Solver::run_rhs`` (used by CVODE and PVODE) and in ``run_convective``,
-  also after the MMS sources, and their MMS error is not counted; the
-  diffusive path of split-operator solvers (``run_diffusive``, e.g. ARKODE
-  implicit, imex-bdf2, split-rk) is not covered. Their parallel slices are
-  their own values, and they are never parallel boundary points. Cell numbers and matrices are the same as for the default
-  layout (``wall_layout`` absent or 0); restart files of the two layouts
-  are not interchangeable (``nx`` differs). Other values of
-  ``wall_layout`` stop with an error.
+  ``dirichlet_walls=True`` keep the wall nodes in ``xstart..xend``
+  (inner walls, evolving nodes, outer walls), so ``NXPE`` only has to
+  divide the number of nodes. The walls can have any shape, for example
+  flux surfaces or the boundary of a gmsh mesh. The grid variable
+  ``wall_node`` marks them (0 evolving node, 1 inner wall, 2 outer wall;
+  the same at every z). They form the boundary regions ``wall_in`` and
+  ``wall_out`` (locations ``xin`` and ``xout``, so ``bndry_xin`` and
+  ``bndry_xout``, or ``bndry_wall_in`` and ``bndry_wall_out``, set them)
+  and the region ``RGN_WALL_NODES``; ``RGN_EVOLVING`` is ``RGN_NOBNDRY``
+  without them. Wall nodes are not evolved; set them with the
+  ``dirichlet_node`` boundary condition, which evaluates the value at each
+  wall node (``dirichlet`` would place the boundary half way to the
+  neighbouring x index, which is not a geometric neighbour here). Any
+  other x boundary condition read from the input for a wall region,
+  including the default ``dirichlet`` and modifiers around
+  ``dirichlet_node``, stops with an error. The wall nodes are part of the
+  solver state, but their time derivatives are set to zero after the
+  right-hand side in ``Solver::run_rhs`` (used by CVODE and PVODE) and in
+  ``run_convective``, also after the MMS sources, and their MMS error is
+  not counted; the diffusive path of split-operator solvers
+  (``run_diffusive``, e.g. ARKODE implicit, imex-bdf2, split-rk) is not
+  covered. Their parallel slices are their own values, and they are never
+  parallel boundary points. The PETSc cell mapping (``PetscCellMapping``)
+  treats them as the inner and outer x boundary cells, so its evolving
+  cells are those of ``RGN_EVOLVING``; a processor may hold only wall
+  nodes (then it has no evolving cells). Norms and sums over the evolving
+  cells should use ``RGN_EVOLVING`` rather than ``RGN_NOBNDRY``.
 
 Because x and z are index coordinates, input expressions should use the
 grid geometry instead (an expression in x or z for a field stops with an

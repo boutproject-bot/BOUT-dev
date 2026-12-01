@@ -1,5 +1,5 @@
-# One right-hand-side evaluation on a grid with Dirichlet walls, in both
-# wall layouts (grids made by the runtest)
+# One right-hand-side evaluation on a grid with Dirichlet walls inside the
+# x range (wall_layout = 1; grids made by the runtest)
 
 K = 1 + 0.5 * gridvar:R * cos(3 * gridvar:Z) ^ 2
 
@@ -8,7 +8,7 @@ R = field3d
 Z = field3d
 
 [mesh]
-file = "grid_layout0.fci.nc"
+file = "grid_layout1.fci.nc"
 
 [mesh:paralleltransform]
 type = fci

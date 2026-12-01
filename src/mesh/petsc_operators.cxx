@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -80,46 +81,68 @@ void PetscIndexMapping::buildPermutation(PetscInt nlocal, PetscInt nglobal,
       MatTranspose(mat_stored_to_petsc, MAT_INITIAL_MATRIX, &mat_petsc_to_stored));
 }
 
-Region<Ind3D> PetscCellMapping::create_region(const Field3D& cell_number) {
+Region<Ind3D> PetscCellMapping::create_region(const Field3D& cell_number,
+                                              const Field3D* wall_node) {
   Region<Ind3D>::RegionIndices indices;
   BOUT_FOR_SERIAL(i, cell_number.getRegion("RGN_NOBNDRY")) {
-    if (cell_number[i] >= 0) {
+    if (cell_number[i] >= 0 and (wall_node == nullptr or ROUND((*wall_node)[i]) == 0)) {
       indices.push_back(i);
     }
   }
   return Region<Ind3D>(indices);
 }
 
-Region<Ind3D> PetscCellMapping::create_region_xin(const Field3D& cell_number) {
+namespace {
+/// Cells of the x guard region @p region with a cell number (structured
+/// meshes; padding on unstructured meshes), followed by the wall nodes inside
+/// the x range of kind @p kind (1 inner, 2 outer) if @p wall_node is given
+Region<Ind3D> boundaryCells(const Field3D& cell_number, const std::string& region,
+                            const Field3D* wall_node, int kind) {
   Region<Ind3D>::RegionIndices indices;
-  const auto& region = cell_number.getRegion("RGN_INNER_X");
-  BOUT_FOR_SERIAL(i, region) {
+  BOUT_FOR_SERIAL(i, cell_number.getRegion(region)) {
     if (cell_number[i] >= 0) {
       indices.push_back(i);
+    }
+  }
+  if (wall_node != nullptr) {
+    BOUT_FOR_SERIAL(i, cell_number.getRegion("RGN_NOBNDRY")) {
+      if (cell_number[i] >= 0 and ROUND((*wall_node)[i]) == kind) {
+        indices.push_back(i);
+      }
     }
   }
   return Region<Ind3D>(indices);
 }
+} // namespace
 
-Region<Ind3D> PetscCellMapping::create_region_xout(const Field3D& cell_number) {
-  Region<Ind3D>::RegionIndices indices;
-  const auto& region = cell_number.getRegion("RGN_OUTER_X");
-  BOUT_FOR_SERIAL(i, region) {
-    if (cell_number[i] >= 0) {
-      indices.push_back(i);
-    }
+Region<Ind3D> PetscCellMapping::create_region_xin(const Field3D& cell_number,
+                                                  const Field3D* wall_node) {
+  return boundaryCells(cell_number, "RGN_INNER_X", wall_node, 1);
+}
+
+Region<Ind3D> PetscCellMapping::create_region_xout(const Field3D& cell_number,
+                                                   const Field3D* wall_node) {
+  return boundaryCells(cell_number, "RGN_OUTER_X", wall_node, 2);
+}
+
+std::optional<Field3D> PetscCellMapping::readWallNode(const Field3D& cell_number) {
+  Mesh* mesh = cell_number.getMesh();
+  if (mesh == nullptr or mesh->wallLayout() != 1) {
+    return std::nullopt;
   }
-  return Region<Ind3D>(indices);
+  Field3D wall_node{mesh};
+  mesh->get(wall_node, "wall_node", -1.0, false);
+  return wall_node;
 }
 
 PetscCellMapping::PetscCellMapping(const Field3D& cell_number,
                                    const Field3D& forward_cell_number,
                                    const Field3D& backward_cell_number, int total_cells)
     : cell_number(cell_number), forward_cell_number(forward_cell_number),
-      backward_cell_number(backward_cell_number),
-      evolving_region(create_region(cell_number)),
-      xin_region(create_region_xin(cell_number)),
-      xout_region(create_region_xout(cell_number)),
+      backward_cell_number(backward_cell_number), wall_node(readWallNode(cell_number)),
+      evolving_region(create_region(cell_number, wallNodePtr())),
+      xin_region(create_region_xin(cell_number, wallNodePtr())),
+      xout_region(create_region_xout(cell_number, wallNodePtr())),
       yup_region(create_region(forward_cell_number)),
       ydown_region(create_region(backward_cell_number)) {
   std::vector<int> local_indices;
@@ -189,10 +212,12 @@ PetscCellVector makePetscCellVector(const PetscCellMappingPtr& mapping,
 
 Field3D toField3D(const PetscCellVector& vec, const Field3D& prototype) {
   auto mapping = std::static_pointer_cast<const PetscCellMapping>(vec.getMapping());
-  Field3D result{emptyFrom(prototype)};
+  // Cells outside the mapping (guards, wall nodes, padding) are zero,
+  // not uninitialised memory
+  Field3D result{zeroFrom(prototype)};
   result.splitParallelSlices();
-  result.yup().allocate();
-  result.ydown().allocate();
+  result.yup() = 0.0;
+  result.ydown() = 0.0;
 
   const PetscScalar* x{nullptr};
   BOUT_DO_PETSC(VecGetArrayRead(vec.raw(), &x));
@@ -473,34 +498,17 @@ PetscOperators::Parallel PetscOperators::getParallel() const {
                interiorLegMask<PetscBackwardLegVector>(backward_leg_boundary_number,
                                                        backward_leg_mapping),
 
-               // K2 divergence: read below if the grid has it
-               std::nullopt, std::nullopt};
+               // K2 divergence: read on first use (hasK2)
+               std::nullopt, std::nullopt, nullptr, nullptr};
 
   if (mesh->sourceHasVar("k2_forward_weights")
       or mesh->sourceHasVar("k2_backward_weights")) {
-    // The K2 weights contain 1 / dl+- computed by the grid generator from the
-    // metric in the grid file (dl = dy * sqrt(g_22), SI units), whereas the
-    // leg fluxes use the parallel lengths of this mesh, which may be
-    // normalised (Hermes-3 divides g_22 by rho_s0^2 on FCI grids). Convert
-    // the K2 columns to the lengths of this mesh: factor dl_file / dl_mesh
-    // on each leg (1 if the metric is used unchanged).
-    Field3D dl_file = dl;
-    if (mesh->sourceHasVar("dy") and mesh->sourceHasVar("g_22")) {
-      dl_file = meshGetField3D(mesh, "dy") * sqrt(meshGetField3D(mesh, "g_22"));
-    } else {
-      output_warn.write("PetscOperators: dy or g_22 missing in the grid file; the K2 "
-                        "matrices are used with the lengths of this mesh\n");
-    }
-    dl_file.splitParallelSlices();
-    dl_file.yup() = 0.0;
-    dl_file.ydown() = 0.0;
-    dl_file.applyParallelBoundary("parallel_neumann_o1");
-    loadK2(
-        par, PetscForwardLegVector::pointwiseMultiply(dV_leg_plus, inv_dl_plus),
+    // Keep the leg quantities of this mesh needed to read the K2 matrices;
+    // they are read only if a K2 operator is used (P-154)
+    par.k2_source = std::make_shared<const Parallel::K2Source>(Parallel::K2Source{
+        this, PetscForwardLegVector::pointwiseMultiply(dV_leg_plus, inv_dl_plus),
         PetscBackwardLegVector::pointwiseMultiply(dV_leg_minus, inv_dl_minus),
-        PetscForwardLegVector::pointwiseMultiply(par.Interp_plus(dl_file), inv_dl_plus),
-        PetscBackwardLegVector::pointwiseMultiply(par.Interp_minus(dl_file),
-                                                  inv_dl_minus));
+        inv_dl_plus.copy(), inv_dl_minus.copy(), dl});
   }
   return par;
 }
@@ -549,10 +557,52 @@ Operator PetscOperators::readK2Operator(const std::string& direction,
   return Operator(cell_mapping, leg_mapping, rows, columns, weights);
 }
 
-void PetscOperators::loadK2(Parallel& par, const PetscForwardLegVector& scale_plus,
-                            const PetscBackwardLegVector& scale_minus,
-                            const PetscForwardLegVector& length_plus,
-                            const PetscBackwardLegVector& length_minus) const {
+bool PetscOperators::Parallel::hasK2() const {
+  if (k2_source) {
+    // First use: read the matrices. On an error the message is kept and
+    // every later use rethrows it without reading again (the checks are
+    // global, so all processors fail together); the matrices stay unset.
+    const auto source = std::move(k2_source);
+    k2_source.reset();
+    try {
+      source->operators->loadK2(*this, *source);
+    } catch (...) {
+      k2_error = std::current_exception();
+      throw;
+    }
+  }
+  if (k2_error) {
+    std::rethrow_exception(k2_error);
+  }
+  return Div_minus_k2.has_value() and Div_plus_k2.has_value();
+}
+
+void PetscOperators::loadK2(const Parallel& par,
+                            const Parallel::K2Source& source) const {
+  // The K2 weights contain 1 / dl+- computed by the grid generator from the
+  // metric in the grid file (dl = dy * sqrt(g_22), SI units), whereas the
+  // leg fluxes use the parallel lengths of this mesh, which may be
+  // normalised (Hermes-3 divides g_22 by rho_s0^2 on FCI grids). Convert
+  // the K2 columns to the lengths of this mesh: factor dl_file / dl_mesh
+  // on each leg (1 if the metric is used unchanged).
+  Field3D dl_file = source.dl; // the dl of getParallel
+  if (mesh->sourceHasVar("dy") and mesh->sourceHasVar("g_22")) {
+    dl_file = meshGetField3D(mesh, "dy") * sqrt(meshGetField3D(mesh, "g_22"));
+  } else {
+    output_warn.write("PetscOperators: dy or g_22 missing in the grid file; the K2 "
+                      "matrices are used with the lengths of this mesh\n");
+  }
+  dl_file.splitParallelSlices();
+  dl_file.yup() = 0.0;
+  dl_file.ydown() = 0.0;
+  dl_file.applyParallelBoundary("parallel_neumann_o1");
+  const auto& scale_plus = source.scale_plus;
+  const auto& scale_minus = source.scale_minus;
+  const auto length_plus =
+      PetscForwardLegVector::pointwiseMultiply(par.Interp_plus(dl_file), source.inv_dl_plus);
+  const auto length_minus = PetscBackwardLegVector::pointwiseMultiply(
+      par.Interp_minus(dl_file), source.inv_dl_minus);
+
   constexpr int supported_version = 1;
   if (mesh->sourceHasVar("k2_version")) {
     int version{0};
@@ -564,10 +614,11 @@ void PetscOperators::loadK2(Parallel& par, const PetscForwardLegVector& scale_pl
     }
   }
   // Columns scaled from the lengths of the grid file to those of this mesh
-  par.Div_minus_k2 =
+  // (assigned to par only after all checks have passed)
+  PetscForwardToCellOperator div_minus_k2 =
       readK2Operator<PetscForwardToCellOperator>("forward", forward_leg_mapping)
       * diagonal(length_plus);
-  par.Div_plus_k2 =
+  PetscBackwardToCellOperator div_plus_k2 =
       readK2Operator<PetscBackwardToCellOperator>("backward", backward_leg_mapping)
       * diagonal(length_minus);
 
@@ -579,8 +630,8 @@ void PetscOperators::loadK2(Parallel& par, const PetscForwardLegVector& scale_pl
   const auto dV = makePetscCellVector(cell_mapping, par.dV);
   PetscForwardLegVector colsum_plus(forward_leg_mapping);
   PetscBackwardLegVector colsum_minus(backward_leg_mapping);
-  BOUT_DO_PETSC(MatMultTranspose(par.Div_minus_k2->raw(), dV.raw(), colsum_plus.raw()));
-  BOUT_DO_PETSC(MatMultTranspose(par.Div_plus_k2->raw(), dV.raw(), colsum_minus.raw()));
+  BOUT_DO_PETSC(MatMultTranspose(div_minus_k2.raw(), dV.raw(), colsum_plus.raw()));
+  BOUT_DO_PETSC(MatMultTranspose(div_plus_k2.raw(), dV.raw(), colsum_minus.raw()));
   const BoutReal error_plus =
       maskedMaxAbs(colsum_plus, par.Interior_plus) / maxAbs(scale_plus);
   const BoutReal error_minus =
@@ -594,6 +645,8 @@ void PetscOperators::loadK2(Parallel& par, const PetscForwardLegVector& scale_pl
         "for this grid?",
         error_plus, error_minus, tolerance);
   }
+  par.Div_minus_k2 = std::move(div_minus_k2);
+  par.Div_plus_k2 = std::move(div_plus_k2);
   PetscReal length_min{0.0};
   PetscReal length_max{0.0};
   PetscReal length_min_minus{0.0};
@@ -836,7 +889,7 @@ Field3D PetscOperators::computeYup(const Field3D& f) const {
 
   BOUT_DO_PETSC(VecRestoreArrayRead(leg.raw(), &leg_x));
 
-  // Dirichlet wall nodes inside the x range (wall_layout = 1) have no legs:
+  // Dirichlet wall nodes (unstructured meshes) have no legs:
   // identity slices, so that operators over RGN_NOBNDRY see their values
   if (mesh->wallLayout() == 1) {
     BOUT_FOR_SERIAL(i, mesh->getRegion3D("RGN_WALL_NODES")) { result[i.yp()] = f[i]; }
@@ -877,7 +930,7 @@ Field3D PetscOperators::computeYdown(const Field3D& f) const {
 
   BOUT_DO_PETSC(VecRestoreArrayRead(leg.raw(), &leg_x));
 
-  // Dirichlet wall nodes inside the x range (wall_layout = 1) have no legs:
+  // Dirichlet wall nodes (unstructured meshes) have no legs:
   // identity slices, so that operators over RGN_NOBNDRY see their values
   if (mesh->wallLayout() == 1) {
     BOUT_FOR_SERIAL(i, mesh->getRegion3D("RGN_WALL_NODES")) { result[i.ym()] = f[i]; }

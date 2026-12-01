@@ -401,10 +401,8 @@ void Field3D::calcParallelSlices() {
 ///////////////////// BOUNDARY CONDITIONS //////////////////
 
 namespace {
-/// Dirichlet wall nodes of an unstructured grid: the cells of RGN_INNER_X and
-/// RGN_OUTER_X with cell_number >= 0 (cached as RGN_WALL_NODES). Empty on
-/// other meshes. With wall_layout = 1 Mesh::createWallBoundaries creates
-/// RGN_WALL_NODES from wall_node.
+/// Dirichlet wall nodes of an unstructured grid: RGN_WALL_NODES, which
+/// Mesh::createWallBoundaries creates from wall_node. Empty on other meshes.
 const Region<Ind3D>& wallNodes(Mesh* mesh) {
   static const Region<Ind3D> none{};
   const std::string name = "RGN_WALL_NODES";
@@ -414,24 +412,8 @@ const Region<Ind3D>& wallNodes(Mesh* mesh) {
   if (!mesh->isUnstructured()) {
     return none;
   }
-  if (mesh->wallLayout() == 1) {
-    throw BoutException("{:s} is missing: call Mesh::createWallBoundaries", name);
-  }
-  Field3D cell_number{mesh};
-  cell_number = -1.0;
-  if (mesh->sourceHasVar("cell_number")) {
-    mesh->get(cell_number, "cell_number", -1.0, false);
-  }
-  Region<Ind3D>::RegionIndices indices;
-  for (const auto* side : {"RGN_INNER_X", "RGN_OUTER_X"}) {
-    BOUT_FOR_SERIAL(i, mesh->getRegion3D(side)) {
-      if (cell_number[i] >= 0) {
-        indices.push_back(i);
-      }
-    }
-  }
-  mesh->addRegion3D(name, Region<Ind3D>(indices));
-  return mesh->getRegion3D(name);
+  mesh->wallLayout(); // Refuses grids without wall_layout = 1
+  throw BoutException("{:s} is missing: call Mesh::createWallBoundaries", name);
 }
 
 /// Boundary conditions applied by name use index neighbours, which on an

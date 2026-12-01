@@ -11,7 +11,9 @@ from zoidberg.unstructured import make_test_grid
 
 
 def test_dagp_unstructured_performance():
-    make_test_grid("bout_mms_cyl", 64, filename="grid.fci.nc", ny=4)
+    make_test_grid(
+        "bout_mms_cyl", 64, filename="grid.fci.nc", ny=4, wall_layout=1
+    )
     build_and_log("Perpendicular operator benchmark")
 
     with netCDF4.Dataset("grid.fci.nc") as grid:
