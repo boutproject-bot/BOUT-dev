@@ -184,10 +184,12 @@ PetscCellVector makePetscCellVector(const PetscCellMappingPtr& mapping,
 
 Field3D toField3D(const PetscCellVector& vec, const Field3D& prototype) {
   auto mapping = std::static_pointer_cast<const PetscCellMapping>(vec.getMapping());
-  Field3D result{emptyFrom(prototype)};
+  // Cells outside the mapping (guards, wall nodes, padding) are zero,
+  // not uninitialised memory
+  Field3D result{zeroFrom(prototype)};
   result.splitParallelSlices();
-  result.yup().allocate();
-  result.ydown().allocate();
+  result.yup() = 0.0;
+  result.ydown() = 0.0;
 
   const PetscScalar* x{nullptr};
   BOUT_DO_PETSC(VecGetArrayRead(vec.raw(), &x));

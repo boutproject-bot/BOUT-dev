@@ -549,7 +549,8 @@ PetscCellVector makePetscCellVector(const PetscCellMappingPtr& mapping,
 ///
 /// Reverses @ref makePetscCellVector: interior and X-boundary values are written to
 /// @c result, forward boundary values to @c result.yup(), and backward boundary
-/// values to @c result.ydown().
+/// values to @c result.ydown(). Cells outside the mapping (guard cells, wall
+/// nodes, padding) are zero in all three.
 ///
 /// @param vec       Source vector; must use a PetscCellMapping.
 /// @param prototype Field3D whose mesh, coordinates, and metadata are copied to
