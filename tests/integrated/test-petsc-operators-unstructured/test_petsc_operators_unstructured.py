@@ -35,7 +35,14 @@
 #   names the missing matrices;
 # * grids with broken K2 matrices stop with their own errors: an unsupported
 #   k2_version, a perturbed weight (not conservative) and a column outside
-#   the leg range;
+#   the leg range; without K2 (k2 = false: the support operator and
+#   Div_par_K_Grad_par_mod(PetscOperator) only) the same grids run, as the
+#   K2 matrices are read only when a K2 operator is used;
+# * the same for the other consistency checks of the grid data: a k2 rows array
+#   of the wrong length, an inconsistent CSR matrix (rows[-1] != number of
+#   entries), a dagp_us_facepoint_owner array of the wrong length and
+#   dagp_us_{gradp,value,div}_ncols that do not match the grid; each run stops
+#   with the message of its check (an unmodified grid creates the operator);
 # * the K2 results with the nodes split between 2 ranks (NXPE = 2) are those
 #   on 1 rank, on the straight and on the tilted grid;
 # * normalised metric (length_normalisation = L: g_ij / L^2, J / L^3, as
@@ -97,6 +104,10 @@ def check(path):
         "dV = dy * dagp_us_volume": np.max(np.abs(dV - dyV)) / np.max(dyV),
         "bndry_flux = true: divergence zero": np.max(np.abs(div_t)) / scale,
         "Div_par_Grad_par = bndry_flux = true result": np.max(np.abs(lap - div_t))
+        / scale,
+        "Div_par_K_Grad_par_mod(PetscOperator) dispatches to the support operator": np.max(
+            np.abs(get("so_div_mod") - div_t)
+        )
         / scale,
         "bndry_flux = false: interior zero": np.max(np.abs(div_f[:, 1:-1])) / scale,
         "bndry_flux = false: -1/dl at the upper wall": np.max(
@@ -238,6 +249,7 @@ def make_grid(filename, Bz, family):
         Ly=10.0,
         walls_y=True,
         dirichlet_walls=False,  # keep the grid of the former default
+        wall_layout=1,  # wall nodes (none here) inside the x range, MXG = 1
         **k2,
     )
     hook = os.environ.get("BOUT_TEST_K2_HOOK")
@@ -270,6 +282,20 @@ def check_missing_k2(grid):
     return report(path, {"K2 missing matrices: clear errors (2 expected)": 2 - errors})
 
 
+def truncate_variable(source, target, name):
+    """Copy the grid file without the last entry of the 1D variable `name`"""
+    with Dataset(source) as src, Dataset(target, "w") as dst:
+        dst.setncatts({a: src.getncattr(a) for a in src.ncattrs()})
+        for dim_name, dim in src.dimensions.items():
+            dst.createDimension(dim_name, None if dim.isunlimited() else len(dim))
+        dst.createDimension(f"{name}_short", len(src[name]) - 1)
+        for var_name, var in src.variables.items():
+            dims = (f"{name}_short",) if var_name == name else var.dimensions
+            out = dst.createVariable(var_name, var.dtype, dims)
+            out.setncatts({a: var.getncattr(a) for a in var.ncattrs()})
+            out[...] = var[:-1] if var_name == name else var[...]
+
+
 def check_broken_k2(grid):
     """Grids with broken K2 matrices: each run stops with its own error"""
 
@@ -286,6 +312,13 @@ def check_broken_k2(grid):
     def column(ds):
         ds["k2_forward_columns"][0] = int(ds["n_forward_legs"][...])
 
+    def rows_size(ds):
+        pass  # the file is rewritten without the last entry of the variable
+
+    def csr(ds):
+        # rows[-1] no longer equals the number of entries
+        ds["k2_forward_rows"][-1] -= 1
+
     cases = {
         "version": (version, "K2 matrices of version 99 in the grid file"),
         "weight": (
@@ -293,11 +326,21 @@ def check_broken_k2(grid):
             "The K2 divergence matrices of the grid file are not conservative",
         ),
         "column": (column, "k2_forward_columns: leg index"),
+        "rows size": (
+            rows_size,
+            "k2_forward_rows has",
+            "k2_forward_rows",
+        ),
+        "csr": (csr, "k2_forward_rows/columns/weights are not a consistent CSR matrix"),
     }
     checks = {}
-    for name, (modify, message) in cases.items():
+    for name, (modify, message, *truncate) in cases.items():
+        name = name.replace(" ", "_")
         broken = f"grid_k2_{name}.fci.nc"
-        shutil.copy(grid, broken)
+        if truncate:
+            truncate_variable(grid, broken, truncate[0])
+        else:
+            shutil.copy(grid, broken)
         with Dataset(broken, "a") as ds:
             modify(ds)
         path = f"data_k2_{name}"
@@ -312,7 +355,91 @@ def check_broken_k2(grid):
         checks[f"K2 broken {name}: stops with '{message}'"] = (
             0.0 if status != 0 and message in out else 1.0
         )
+        # A caught load failure is cached: matrices unset, no second read
+        path = f"data_k2_{name}_cached"
+        pathlib.Path(path).mkdir(exist_ok=True)
+        shutil.copy("data/BOUT.inp", path)
+        status, out = launch(
+            f"./test_petsc_operators_unstructured -d {path} NYPE=1 mesh:file={broken} "
+            "k2_catch=true",
+            nproc=1,
+            pipe=True,
+        )
+        pathlib.Path(path, "run.log").write_text(out)
+        cached = (
+            collect("k2_failure_cached", path=path, info=False) if status == 0 else 0
+        )
+        checks[f"K2 broken {name}: failure cached, matrices not set"] = (
+            0.0 if cached == 1 else 1.0
+        )
+        # Without K2 the matrices are not read: the run succeeds
+        path = f"data_k2_{name}_unused"
+        pathlib.Path(path).mkdir(exist_ok=True)
+        shutil.copy("data/BOUT.inp", path)
+        status, out = launch(
+            f"./test_petsc_operators_unstructured -d {path} NYPE=1 mesh:file={broken} "
+            "k2=false",
+            nproc=1,
+            pipe=True,
+        )
+        pathlib.Path(path, "run.log").write_text(out)
+        checks[f"K2 broken {name}, K2 not used: runs without reading them"] = (
+            0.0 if status == 0 and message not in out else 1.0
+        )
     return report("broken K2 grids", checks)
+
+
+def check_broken_dagp(grid):
+    """Grids with inconsistent dagp_us_* data: creating the perpendicular
+    operator stops with the message of the check that fails"""
+
+    def facepoints(ds):
+        ds["dagp_us_n_facepoints"].assignValue(int(ds["dagp_us_n_facepoints"][...]) + 1)
+
+    def ncols(name):
+        def modify(ds):
+            ds[name].assignValue(int(ds[name][...]) + 1000000)
+
+        return modify
+
+    def div_ncols(ds):
+        ds["dagp_us_div_ncols"].assignValue(int(ds["dagp_us_div_ncols"][...]) + 1)
+
+    cases = {
+        "facepoint owner": (facepoints, "dagp_us_facepoint_owner has"),
+        "gradp ncols": (ncols("dagp_us_gradp_ncols"), "dagp_us_gradp_ncols = "),
+        "value ncols": (ncols("dagp_us_value_ncols"), "dagp_us_value_ncols = "),
+        "div ncols": (div_ncols, "dagp_us_div_ncols = "),
+    }
+    checks = {}
+
+    def create(filename, path):
+        pathlib.Path(path).mkdir(exist_ok=True)
+        shutil.copy("data/BOUT.inp", path)
+        status, out = launch(
+            f"./test_petsc_operators_unstructured -d {path} NYPE=1 mesh:file={filename} "
+            "dagp=true",
+            nproc=1,
+            pipe=True,
+        )
+        pathlib.Path(path, "run.log").write_text(out)
+        return status, out
+
+    # The unmodified grid creates the operator
+    status, out = create(grid, "data_dagp_ok")
+    checks["dagp unmodified grid: operator created"] = (
+        0.0 if status == 0 and "dagp operator created" in out else 1.0
+    )
+    for name, (modify, message) in cases.items():
+        broken = f"grid_dagp_{name.replace(' ', '_')}.fci.nc"
+        shutil.copy(grid, broken)
+        with Dataset(broken, "a") as ds:
+            modify(ds)
+        status, out = create(broken, f"data_dagp_{name.replace(' ', '_')}")
+        checks[f"dagp broken {name}: stops with '{message}'"] = (
+            0.0 if status != 0 and message in out else 1.0
+        )
+    return report("broken dagp grids", checks)
 
 
 # K2 outputs that must not depend on the domain decomposition
@@ -372,6 +499,7 @@ def test_petsc_operators_unstructured():
     if k2_straight:
         failures += check_k2_decomposition("grid.fci.nc", "data_np1", "data_k2_nxpe2")
         failures += check_broken_k2("grid.fci.nc")
+    failures += check_broken_dagp("grid.fci.nc")
     for grid, ok, ref in (
         ("grid.fci.nc", k2_straight, "data_np2"),
         ("grid_tilted.fci.nc", k2_tilted, "data_tilted_np2"),

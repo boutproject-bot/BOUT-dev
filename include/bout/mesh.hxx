@@ -260,19 +260,21 @@ public:
   bool isUnstructured();
 
   /// Layout of the Dirichlet wall nodes of an unstructured mesh: the grid
-  /// integer `wall_layout`. 0 (also if absent, and on other meshes): in the
-  /// x guard cells, which have cell_number >= 0 there; 1: inside the x range
-  /// (xstart..xend), marked by the grid variable `wall_node` (0 evolving
-  /// node, 1 inner wall, 2 outer wall). Throws for other values.
+  /// integer `wall_layout`, which must be 1: the wall nodes are inside the
+  /// x range (xstart..xend), marked by the grid variable `wall_node` (0
+  /// evolving node, 1 inner wall, 2 outer wall). Throws on unstructured
+  /// grids without `wall_layout = 1` (grids written by older zoidberg
+  /// versions, with the wall nodes in the x guard cells, are refused).
+  /// Returns 0 on other meshes, which have no wall nodes inside the x range.
   int wallLayout();
 
   /// Create the regions of the Dirichlet wall nodes of an unstructured
-  /// mesh: RGN_EVOLVING (RGN_NOBNDRY without the wall nodes) and, with
-  /// wallLayout() == 1, RGN_WALL_NODES (`wall_node` > 0) and the boundary
-  /// regions "wall_in" (location BNDRY_XIN) and "wall_out" (BNDRY_XOUT)
-  /// of the wall nodes on this processor, which `bndry_xin`/`bndry_xout`
-  /// = dirichlet_node(...) set. Does nothing on other meshes. Needs the
-  /// default regions.
+  /// mesh: RGN_WALL_NODES (`wall_node` > 0), RGN_EVOLVING (RGN_NOBNDRY
+  /// without the wall nodes) and the boundary regions "wall_in" (location
+  /// BNDRY_XIN) and "wall_out" (BNDRY_XOUT) of the wall nodes on this
+  /// processor, which `bndry_xin`/`bndry_xout` = dirichlet_node(...) set.
+  /// Refuses grids without `wall_layout = 1` (see wallLayout()). Does
+  /// nothing on other meshes. Needs the default regions.
   void createWallBoundaries();
 
   /// Wrapper for GridDataSource::hasXBoundaryGuards
