@@ -10,6 +10,7 @@
 #include "bout/difops.hxx"
 #include "bout/field3d.hxx"
 #include "bout/field_factory.hxx"
+#include "bout/fv_ops.hxx"
 #include "bout/globals.hxx"
 #include "bout/options.hxx"
 #include "bout/options_io.hxx"
@@ -36,6 +37,15 @@ int main(int argc, char** argv) {
       norm.g = length_normalisation * length_normalisation;
       norm.J = length_normalisation * length_normalisation * length_normalisation;
       mesh->getCoordinates()->normaliseMetric(norm);
+    }
+    if (Options::root()["dagp"]
+            .doc("Only create the unstructured Div_a_Grad_perp (reads the dagp_us_* "
+                 "arrays and checks them)")
+            .withDefault(false)) {
+      FV::Div_a_Grad_perp_FCI_unstructured::create(mesh, 1.0);
+      output.write("dagp operator created\n");
+      BoutFinalise();
+      return 0;
     }
     const auto par = PetscOperators::Cache::getParallel(mesh);
 
@@ -124,41 +134,79 @@ int main(int argc, char** argv) {
     g.applyParallelBoundary("parallel_neumann_o1");
     dump["div_variable"] = par->Div_par_K_Grad_par(Kv, g, false);
 
-    // K2 divergence (matrices from the grid file, if present)
-    dump["has_k2"] = par->hasK2() ? 1 : 0;
-    if (par->hasK2()) {
+    // The production entry point with the support operator, which must not
+    // read the K2 matrices of the grid (run on grids with broken K2 matrices)
+    {
       Field3D flow;
-      dump["k2_div_bndry"] = par->Div_par_K_Grad_par_k2(K, f, true);
-      dump["k2_div_nobndry"] = par->Div_par_K_Grad_par_k2(K, f, false);
-      dump["k2_laplace_par"] = par->Div_par_Grad_par_k2(f);
-      dump["k2_div_mod"] = Div_par_K_Grad_par_mod(
-          K, f, flow, true, bout::ConductionMethod::PetscOperatorK2);
-      dump["k2_div_variable"] = par->Div_par_K_Grad_par_k2(Kv, g, false);
-      dump["k2_div_mod_variable"] = Div_par_K_Grad_par_mod(
-          Kv, g, flow, false, bout::ConductionMethod::PetscOperatorK2);
-      // Variable K with the Dirichlet values of f at the walls: boundary
-      // fluxes enter through the boundary legs, which hold only their own
-      // face, as in the support operator
-      dump["k2_div_variable_bndry"] = par->Div_par_K_Grad_par_k2(Kv, f, true);
-      dump["so_div_variable_bndry"] = par->Div_par_K_Grad_par(Kv, f, true);
+      dump["so_div_mod"] =
+          Div_par_K_Grad_par_mod(K, f, flow, true, bout::ConductionMethod::PetscOperator);
+    }
+
+    // K2 divergence (matrices from the grid file, if present)
+    const bool use_k2 = Options::root()["k2"]
+                            .doc("Use the K2 divergence (reads the K2 matrices)")
+                            .withDefault(true);
+    if (Options::root()["k2_catch"]
+            .doc("Broken K2 matrices: check that a caught load failure is cached")
+            .withDefault(false)) {
+      // First call throws; the matrices stay unset and the source is
+      // released; the second call rethrows the same error without reading
+      std::string first;
+      std::string second;
+      try {
+        par->hasK2();
+      } catch (const BoutException& e) {
+        first = e.what();
+      }
+      const bool released = par->k2_source == nullptr;
+      try {
+        par->hasK2();
+      } catch (const BoutException& e) {
+        second = e.what();
+      }
+      const bool ok = not first.empty() and first == second and released
+                      and not par->Div_minus_k2.has_value()
+                      and not par->Div_plus_k2.has_value();
+      dump["k2_failure_cached"] = ok ? 1 : 0;
     } else {
-      // Without the matrices, both entry points must throw a clear error
-      int errors = 0;
-      try {
-        par->Div_par_K_Grad_par_k2(K, f, true);
-      } catch (const BoutException& e) {
-        output.write("Expected error: {}\n", e.what());
-        errors +=
-            std::string(e.what()).find("k2_forward_rows") != std::string::npos ? 1 : 0;
-      }
-      try {
+      dump["has_k2"] = use_k2 and par->hasK2() ? 1 : 0;
+      if (not use_k2) {
+        // Nothing else uses K2
+      } else if (par->hasK2()) {
         Field3D flow;
-        Div_par_K_Grad_par_mod(K, f, flow, true, bout::ConductionMethod::PetscOperatorK2);
-      } catch (const BoutException& e) {
-        errors +=
-            std::string(e.what()).find("k2_forward_rows") != std::string::npos ? 1 : 0;
+        dump["k2_div_bndry"] = par->Div_par_K_Grad_par_k2(K, f, true);
+        dump["k2_div_nobndry"] = par->Div_par_K_Grad_par_k2(K, f, false);
+        dump["k2_laplace_par"] = par->Div_par_Grad_par_k2(f);
+        dump["k2_div_mod"] = Div_par_K_Grad_par_mod(
+            K, f, flow, true, bout::ConductionMethod::PetscOperatorK2);
+        dump["k2_div_variable"] = par->Div_par_K_Grad_par_k2(Kv, g, false);
+        dump["k2_div_mod_variable"] = Div_par_K_Grad_par_mod(
+            Kv, g, flow, false, bout::ConductionMethod::PetscOperatorK2);
+        // Variable K with the Dirichlet values of f at the walls: boundary
+        // fluxes enter through the boundary legs, which hold only their own
+        // face, as in the support operator
+        dump["k2_div_variable_bndry"] = par->Div_par_K_Grad_par_k2(Kv, f, true);
+        dump["so_div_variable_bndry"] = par->Div_par_K_Grad_par(Kv, f, true);
+      } else {
+        // Without the matrices, both entry points must throw a clear error
+        int errors = 0;
+        try {
+          par->Div_par_K_Grad_par_k2(K, f, true);
+        } catch (const BoutException& e) {
+          output.write("Expected error: {}\n", e.what());
+          errors +=
+              std::string(e.what()).find("k2_forward_rows") != std::string::npos ? 1 : 0;
+        }
+        try {
+          Field3D flow;
+          Div_par_K_Grad_par_mod(K, f, flow, true,
+                                 bout::ConductionMethod::PetscOperatorK2);
+        } catch (const BoutException& e) {
+          errors +=
+              std::string(e.what()).find("k2_forward_rows") != std::string::npos ? 1 : 0;
+        }
+        dump["k2_missing_errors"] = errors;
       }
-      dump["k2_missing_errors"] = errors;
     }
     bout::writeDefaultOutputFile(dump);
   }

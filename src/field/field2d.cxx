@@ -201,24 +201,8 @@ const Region<Ind2D>& wallNodes(Mesh* mesh) {
   if (!mesh->isUnstructured()) {
     return none;
   }
-  if (mesh->wallLayout() == 1) {
-    throw BoutException("{:s} is missing: call Mesh::createWallBoundaries", name);
-  }
-  Field3D cell_number{mesh};
-  cell_number = -1.0;
-  if (mesh->sourceHasVar("cell_number")) {
-    mesh->get(cell_number, "cell_number", -1.0, false);
-  }
-  Region<Ind2D>::RegionIndices indices;
-  for (const auto* side : {"RGN_INNER_X", "RGN_OUTER_X"}) {
-    BOUT_FOR_SERIAL(i, mesh->getRegion2D(side)) {
-      if (cell_number(i.x(), i.y(), 0) >= 0) {
-        indices.push_back(i);
-      }
-    }
-  }
-  mesh->addRegion2D(name, Region<Ind2D>(indices));
-  return mesh->getRegion2D(name);
+  mesh->wallLayout(); // Refuses grids without wall_layout = 1
+  throw BoutException("{:s} is missing: call Mesh::createWallBoundaries", name);
 }
 
 /// Keep the wall-node values during boundary conditions applied by name,

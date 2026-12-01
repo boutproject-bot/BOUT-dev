@@ -26,6 +26,9 @@
 #include <utility>
 #include <vector>
 
+// Norms, sums and the unknowns of the solves are over RGN_EVOLVING: the
+// cells that evolve, without the Dirichlet wall nodes (which wall_layout = 1
+// places inside the x range; RGN_EVOLVING = RGN_NOBNDRY without walls)
 namespace {
 auto fci_op_test(const std::string& name, Options& dump, const Field3D& input,
                  const Field3D& result) {
@@ -34,8 +37,8 @@ auto fci_op_test(const std::string& name, Options& dump, const Field3D& input,
                                                        Options::getRoot(), mesh)};
   const Field3D error{result - solution};
 
-  dump[fmt::format("{}_l_2", name)] = sqrt(mean(SQ(error), true, "RGN_NOBNDRY"));
-  dump[fmt::format("{}_l_inf", name)] = max(abs(error), true, "RGN_NOBNDRY");
+  dump[fmt::format("{}_l_2", name)] = sqrt(mean(SQ(error), true, "RGN_EVOLVING"));
+  dump[fmt::format("{}_l_inf", name)] = max(abs(error), true, "RGN_EVOLVING");
 
   dump[fmt::format("{}_result", name)] = result;
   dump[fmt::format("{}_error", name)] = error;
@@ -52,7 +55,7 @@ auto fci_op_test(const std::string& name, Options& dump, const Field3D& input,
 /// operator L (K = 1): (I - c L) f = S, S manufactured from the exact f. As L
 /// is linear, the error delta = f_h - f solves (I - c L) delta = c e, where
 /// e = L f - L_exact f is the operator error. Solved with GMRES on the
-/// interior cells (matrix-free, the production operator in every product).
+/// evolving cells (matrix-free, the production operator in every product).
 struct SolveContext {
   Mesh* mesh;
   bout::ConductionMethod method;
@@ -62,12 +65,12 @@ struct SolveContext {
 
 void unpack(const PetscScalar* x, Field3D& f) {
   int i = 0;
-  BOUT_FOR_SERIAL(ind, f.getRegion("RGN_NOBNDRY")) { f[ind] = x[i++]; }
+  BOUT_FOR_SERIAL(ind, f.getRegion("RGN_EVOLVING")) { f[ind] = x[i++]; }
 }
 
 void pack(const Field3D& f, PetscScalar* x) {
   int i = 0;
-  BOUT_FOR_SERIAL(ind, f.getRegion("RGN_NOBNDRY")) { x[i++] = f[ind]; }
+  BOUT_FOR_SERIAL(ind, f.getRegion("RGN_EVOLVING")) { x[i++] = f[ind]; }
 }
 
 PetscErrorCode applyShell(Mat A, Vec x, Vec y) {
@@ -96,7 +99,7 @@ std::array<BoutReal, 3> solutionError(Mesh* mesh, bout::ConductionMethod method,
   Field3D K{1.0, mesh};
   mesh->communicate(K);
   SolveContext ctx{mesh, method, c, K};
-  const auto n_local = static_cast<PetscInt>(mesh->getRegion3D("RGN_NOBNDRY").size());
+  const auto n_local = static_cast<PetscInt>(mesh->getRegion3D("RGN_EVOLVING").size());
 
   Vec b{nullptr};
   Vec delta{nullptr};
@@ -135,7 +138,7 @@ std::array<BoutReal, 3> solutionError(Mesh* mesh, bout::ConductionMethod method,
   BOUT_DO_PETSC(VecGetArrayRead(delta, &da));
   unpack(da, d);
   BOUT_DO_PETSC(VecRestoreArrayRead(delta, &da));
-  const BoutReal rms = sqrt(mean(SQ(d), true, "RGN_NOBNDRY"));
+  const BoutReal rms = sqrt(mean(SQ(d), true, "RGN_EVOLVING"));
 
   BOUT_DO_PETSC(KSPDestroy(&ksp));
   BOUT_DO_PETSC(MatDestroy(&A));
@@ -163,7 +166,7 @@ std::array<BoutReal, 3> energyGrowth(Mesh* mesh, bout::ConductionMethod method,
   mesh->get(volume, "dagp_us_volume", 0.0, false);
   volume *= mesh->getCoordinates()->dy();
   auto energy = [&](const Field3D& v) {
-    return mean(volume * SQ(v), true, "RGN_NOBNDRY");
+    return mean(volume * SQ(v), true, "RGN_EVOLVING");
   };
 
   // Random initial state (seeded per rank: reproducible for a given
@@ -171,15 +174,15 @@ std::array<BoutReal, 3> energyGrowth(Mesh* mesh, bout::ConductionMethod method,
   std::mt19937 generator(12345U + static_cast<unsigned>(BoutComm::rank()));
   std::uniform_real_distribution<BoutReal> uniform(-1.0, 1.0);
   Field3D u{0.0, mesh};
-  BOUT_FOR_SERIAL(i, u.getRegion("RGN_NOBNDRY")) { u[i] = uniform(generator); }
+  BOUT_FOR_SERIAL(i, u.getRegion("RGN_EVOLVING")) { u[i] = uniform(generator); }
 
   // Spectral radius
   Field3D v = copy(u);
   BoutReal rho = 0.0;
   for (int it = 0; it < 100; ++it) {
-    const BoutReal norm = sqrt(mean(SQ(v), true, "RGN_NOBNDRY"));
+    const BoutReal norm = sqrt(mean(SQ(v), true, "RGN_EVOLVING"));
     v = L(v / norm);
-    rho = sqrt(mean(SQ(v), true, "RGN_NOBNDRY"));
+    rho = sqrt(mean(SQ(v), true, "RGN_EVOLVING"));
   }
   const int steps = static_cast<int>(std::ceil(end_time * rho / 2.0));
   const BoutReal dt = end_time / steps;
@@ -233,8 +236,8 @@ int main(int argc, char** argv) {
     mesh->get(volume, "dagp_us_volume", 0.0, false);
     volume *= mesh->getCoordinates()->dy();
     dump["div_par_K_grad_par_som_integral"] =
-        mean(volume * som, true, "RGN_NOBNDRY")
-        / mean(volume * abs(som), true, "RGN_NOBNDRY");
+        mean(volume * som, true, "RGN_EVOLVING")
+        / mean(volume * abs(som), true, "RGN_EVOLVING");
   }
   // K2 divergence (matrices from the grid file; only if requested)
   const bool k2 = Options::root()["k2"]
@@ -248,8 +251,8 @@ int main(int argc, char** argv) {
     mesh->get(volume, "dagp_us_volume", 0.0, false);
     volume *= mesh->getCoordinates()->dy();
     dump["div_par_K_grad_par_k2_integral"] =
-        mean(volume * k2_result, true, "RGN_NOBNDRY")
-        / mean(volume * abs(k2_result), true, "RGN_NOBNDRY");
+        mean(volume * k2_result, true, "RGN_EVOLVING")
+        / mean(volume * abs(k2_result), true, "RGN_EVOLVING");
   }
   fci_op_test("laplace_par", dump, input, Laplace_par(input));
 
@@ -344,8 +347,8 @@ int main(int argc, char** argv) {
     Field3D volume{mesh};
     mesh->get(volume, "dagp_us_volume", 0.0, false);
     dump["FV_div_a_grad_perp_integral"] =
-        mean(volume * dagp_result, true, "RGN_NOBNDRY")
-        / mean(volume * abs(dagp_result), true, "RGN_NOBNDRY");
+        mean(volume * dagp_result, true, "RGN_EVOLVING")
+        / mean(volume * abs(dagp_result), true, "RGN_EVOLVING");
   }
 
   bout::writeDefaultOutputFile(dump);

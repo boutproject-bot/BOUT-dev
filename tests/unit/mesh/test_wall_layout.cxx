@@ -1,5 +1,7 @@
 #include "gtest/gtest.h"
 
+#include "bout/build_defines.hxx"
+
 #include "bout/boundary_factory.hxx"
 #include "bout/boundary_op.hxx"
 #include "bout/boundary_region.hxx"
@@ -8,14 +10,22 @@
 #include "bout/field2d.hxx"
 #include "bout/field3d.hxx"
 #include "bout/options.hxx"
+#if BOUT_HAS_PETSC
+#include "bout/boutcomm.hxx"
+#include "bout/petsc_operators.hxx"
+#include "bout/petsc_preconditioner.hxx"
+#endif
 
 #include "fake_mesh_fixture.hxx"
+#include "gmock/gmock.h"
 
+#include <functional>
 #include <memory>
 #include <set>
 #include <string>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 // The unit tests use the global mesh
 using namespace bout::globals;
@@ -200,10 +210,50 @@ TEST_F(WallLayoutTest, SetBoundaryToCopiesWallNodes) {
   }
 }
 
-TEST_F(WallLayoutTest, UnknownLayoutThrows) {
-  grid["wall_layout"].force(2);
-  static_cast<FakeMesh*>(mesh)->setGridDataSource(new FakeGridDataSource(grid));
-  EXPECT_THROW(mesh->wallLayout(), BoutException);
+/// Unstructured grids without wall_layout = 1 are refused, with a message
+/// that says how to fix the grid
+TEST_F(WallLayoutTest, OtherLayoutsRefused) {
+  for (const auto& [layout, found] :
+       {std::pair{0, "found wall_layout = 0"}, std::pair{2, "found wall_layout = 2"}}) {
+    grid["wall_layout"].force(layout);
+    static_cast<FakeMesh*>(mesh)->setGridDataSource(new FakeGridDataSource(grid));
+    for (const auto& call : {std::function<void()>([]() { mesh->wallLayout(); }),
+                             std::function<void()>([]() { mesh->createWallBoundaries(); })}) {
+      EXPECT_THAT(call, ::testing::ThrowsMessage<BoutException>(::testing::AllOf(
+                            ::testing::HasSubstr(
+                                "unstructured grids must have wall_layout = 1; "
+                                "regenerate the grid with the current zoidberg"),
+                            ::testing::HasSubstr(found))));
+    }
+  }
+}
+
+TEST_F(WallLayoutTest, MissingLayoutRefused) {
+  Options without;
+  without["unstructured"] = 1;
+  without["wall_node"] = grid["wall_node"];
+  without["cell_number"] = grid["cell_number"];
+  static_cast<FakeMesh*>(mesh)->setGridDataSource(new FakeGridDataSource(without));
+  EXPECT_THAT([]() { mesh->createWallBoundaries(); },
+              ::testing::ThrowsMessage<BoutException>(::testing::AllOf(
+                  ::testing::HasSubstr("unstructured grids must have wall_layout = 1"),
+                  ::testing::HasSubstr("wall_layout is missing"))));
+}
+
+/// Structured meshes are unaffected: wall_layout is not read, and there are
+/// no wall regions
+TEST_F(WallLayoutTest, StructuredUnaffected) {
+  for (const int unstructured : {0, -1}) {
+    Options structured;
+    if (unstructured == 0) {
+      structured["unstructured"] = 0;
+    }
+    structured["wall_layout"] = 0;
+    static_cast<FakeMesh*>(mesh)->setGridDataSource(new FakeGridDataSource(structured));
+    EXPECT_FALSE(mesh->isUnstructured());
+    EXPECT_EQ(mesh->wallLayout(), 0);
+    EXPECT_NO_THROW(mesh->createWallBoundaries());
+  }
 }
 
 TEST_F(WallLayoutTest, MissingWallNodeThrows) {
@@ -214,31 +264,55 @@ TEST_F(WallLayoutTest, MissingWallNodeThrows) {
   EXPECT_THROW(mesh->createWallBoundaries(), BoutException);
 }
 
-/// Layout 0 (wall_layout absent): no wall regions inside the x range, and
-/// RGN_EVOLVING is RGN_NOBNDRY
-class WallLayoutZeroTest : public FakeMeshFixture_tmpl<6, 4, 1> {
-public:
-  WallLayoutZeroTest() {
-    Options grid;
-    grid["unstructured"] = 1;
-    auto* fake_mesh = static_cast<FakeMesh*>(mesh);
-    fake_mesh->setGridDataSource(new FakeGridDataSource(grid));
-    fake_mesh->createBoundaries();
-    mesh->createWallBoundaries();
-  }
-};
-
-TEST_F(WallLayoutZeroTest, NoWallRegions) {
-  EXPECT_EQ(mesh->wallLayout(), 0);
-  for (const auto& reg : mesh->getBoundaries()) {
-    EXPECT_NE(reg->label, "wall_in");
-    EXPECT_NE(reg->label, "wall_out");
-  }
-  EXPECT_EQ(mesh->getRegion3D("RGN_EVOLVING").getIndices(),
-            mesh->getRegion3D("RGN_NOBNDRY").getIndices());
-  EXPECT_EQ(mesh->getRegion2D("RGN_EVOLVING").size(),
-            mesh->getRegion2D("RGN_NOBNDRY").size());
+#if BOUT_HAS_PETSC
+TEST_F(WallLayoutTest, JacobianColouringThrows) {
+  // The colouring pattern is a structured index-space stencil
+  PetscPreconditioner preconditioner;
+  Field3D index{0.0, mesh};
+  Options options;
+  EXPECT_THROW(
+      preconditioner.createJacobianPattern(index, options, 1, 0, 1, BoutComm::get()),
+      BoutException);
 }
+#endif
+
+#if BOUT_HAS_PETSC
+/// PETSc cell mapping: the wall nodes inside the x range are the inner and
+/// outer X-boundary cells, not evolving cells, so the local rows are the
+/// evolving cells, then the inner walls, then the outer walls
+TEST_F(WallLayoutTest, PetscCellMappingSplitsWallNodes) {
+  Field3D cell_number{mesh};
+  mesh->get(cell_number, "cell_number", -1.0, false);
+  const Field3D no_cells{-1.0, mesh};
+  const PetscCellMapping mapping(cell_number, no_cells, no_cells, 8);
+  EXPECT_EQ(mapping.localSize(), 8);
+
+  std::vector<std::tuple<int, int, int>> interior;
+  mapping.mapOwnedInteriorCells([&](PetscInt row, const Ind3D& i, int stored) {
+    EXPECT_EQ(row, static_cast<PetscInt>(interior.size()));
+    interior.emplace_back(i.x(), i.y(), stored);
+  });
+  const std::vector<std::tuple<int, int, int>> expected_interior{
+      {2, 1, 0}, {2, 2, 1}, {3, 1, 2}, {3, 2, 3}};
+  EXPECT_EQ(interior, expected_interior);
+
+  std::vector<std::pair<int, int>> field;
+  mapping.mapLocalField([&](PetscInt row, const Ind3D& i) {
+    EXPECT_EQ(row, static_cast<PetscInt>(field.size()));
+    field.emplace_back(i.x(), i.y());
+  });
+  const std::vector<std::pair<int, int>> expected_field{
+      {2, 1}, {2, 2}, {3, 1}, {3, 2}, {1, 1}, {1, 2}, {4, 1}, {4, 2}};
+  EXPECT_EQ(field, expected_field);
+
+  const std::vector<int> expected_stored{0, 1, 2, 3, 4, 5, 6, 7};
+  EXPECT_EQ(mapping.localStoredIndices(), expected_stored);
+
+  // Without wall_node the wall nodes are evolving cells
+  EXPECT_EQ(PetscCellMapping::create_region(cell_number).size(), 8);
+  EXPECT_EQ(PetscCellMapping::create_region_xin(cell_number).size(), 0);
+}
+#endif
 
 /// wall_node must be the same at every z (nz = 2 here)
 class WallLayoutZTest : public FakeMeshFixture_tmpl<6, 4, 2> {
