@@ -30,6 +30,10 @@ OPERATORS = (
     "laplace_par",
     "FV_div_par_mod",
     "FV_div_par_fvv",
+    "FV_div_par_mod_reconstruct",
+    "FV_div_par_fvv_reconstruct",
+    "FV_div_par_mod_reconstruct_fromm",
+    "FV_div_par_fvv_reconstruct_fromm",
 )
 
 # div_par_fvv is also tested in ../finite-volume, where 1.5th order is achieved
