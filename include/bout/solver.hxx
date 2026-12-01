@@ -744,6 +744,11 @@ private:
   void add_mms_sources(BoutReal t);
   void calculate_mms_error(BoutReal t);
 
+  /// Zero the time derivatives at the Dirichlet wall nodes inside the x
+  /// range (unstructured grids with wall_layout = 1). Called by post_rhs and
+  /// after the MMS sources, i.e. in run_rhs and run_convective
+  void zeroWallNodeDerivs();
+
   /// List of monitor functions
   std::list<MonitorInfo> monitors;
   /// List of timestep monitor functions

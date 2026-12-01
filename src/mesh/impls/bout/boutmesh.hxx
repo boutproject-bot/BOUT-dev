@@ -170,6 +170,9 @@ public:
 
   // Boundary regions
   std::vector<std::shared_ptr<BoundaryRegionBase>> getBoundaries() const override;
+  void addBoundary(std::shared_ptr<BoundaryRegionBase> bndry) override {
+    boundary.push_back(std::move(bndry));
+  }
   std::vector<std::shared_ptr<bout::boundary::BoundaryRegionFCI>>
   getBoundariesPar(BoundaryParType type) const override;
   void addBoundaryPar(std::shared_ptr<bout::boundary::BoundaryRegionFCI> bndry,

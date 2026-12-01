@@ -1,0 +1,26 @@
+# K2 conduction on a gmsh grid with centroid unknowns and Dirichlet walls
+# (grid made by runtest). R and Z are the positions of the unknowns (the
+# dual-cell centroids); y in [0, 2 pi] over the open field lines.
+
+# Variable conduction coefficient, between about 0.7 and 3.3 (the test
+# checks a variation of at least 2x on the grid)
+kappa = 2 + sin(3 * gridvar:R) * cos(4 * gridvar:Z) + 0.3 * sin(y)
+
+# Profile and its (different) values on the parallel walls
+T = sin(y) * gridvar:R + cos(5 * gridvar:Z)
+T_wall = 0.3 + gridvar:Z
+
+[input:grid_variables]
+R = field3d
+Z = field3d
+
+[mesh]
+file = "grid.fci.nc"
+extrapolate_y = false
+
+[mesh:paralleltransform]
+type = fci
+y_periodic = false
+
+[mesh:paralleltransform:xzinterpolation]
+type = precomputed

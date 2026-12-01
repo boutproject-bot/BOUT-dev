@@ -505,6 +505,12 @@ int BoutMesh::load() {
 
   output_info << _("\tGrid size: ") << nx << " x " << ny << " x " << nz << endl;
 
+  // Refuse unstructured grids without wall_layout = 1 before the processor
+  // split and topology: older grids (wall nodes in the x guard cells, large
+  // MXG) can otherwise fail there first on several ranks, with an error that
+  // does not mention wall_layout. Structured meshes are not affected.
+  wallLayout();
+
   // Get guard cell sizes
   // Try to read from grid file first, then if not found
   // get from options
@@ -625,6 +631,15 @@ int BoutMesh::load() {
   createXBoundaries();
   createYBoundaries();
 
+  output_info << _("Constructing default regions") << endl;
+  createDefaultRegions();
+
+  // Add boundary regions
+  addBoundaryRegions();
+
+  // Dirichlet wall nodes inside the x range of unstructured meshes
+  createWallBoundaries();
+
   auto possible_boundaries = getPossibleBoundaries();
   if (possible_boundaries.empty()) {
     output_info.write(_("No boundary regions; domain is periodic\n"));
@@ -644,12 +659,6 @@ int BoutMesh::load() {
   } else {
     output_info << _("No boundary regions in this processor") << endl;
   }
-
-  output_info << _("Constructing default regions") << endl;
-  createDefaultRegions();
-
-  // Add boundary regions
-  addBoundaryRegions();
 
   // Initialize default coordinates
   getCoordinates();
@@ -1187,6 +1196,12 @@ std::set<std::string> BoutMesh::getPossibleBoundaries() const {
   for (const auto& y_index :
        {0, jyseps1_1, jyseps1_2, ny_inner - 1, ny_inner, jyseps2_1, jyseps2_2, ny - 1}) {
     get_boundaries_on_different_rank(0, YPROC(y_index));
+  }
+
+  // Wall regions inside the x range (Mesh::createWallBoundaries): possible on
+  // every rank, whether or not it holds wall nodes
+  if (wall_layout.value_or(0) == 1) {
+    all_boundaries.insert({"wall_in", "wall_out"});
   }
 
   return all_boundaries;

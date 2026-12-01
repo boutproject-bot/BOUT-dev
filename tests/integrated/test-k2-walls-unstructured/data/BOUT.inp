@@ -1,0 +1,24 @@
+# K2 conduction on a slab grid with centroid unknowns and Dirichlet wall
+# nodes inside the x range (wall_layout = 1; grid made by runtest)
+
+# Variable conduction coefficient
+kappa = 2 + sin(3 * gridvar:R) * cos(4 * pi * gridvar:Z) + 0.3 * sin(y)
+
+# Profile and its (different) values on the parallel walls
+T = sin(y) * gridvar:R + cos(2 * pi * gridvar:Z)
+T_wall = 0.3 + gridvar:Z
+
+[input:grid_variables]
+R = field3d
+Z = field3d
+
+[mesh]
+file = "grid.fci.nc"
+extrapolate_y = false
+
+[mesh:paralleltransform]
+type = fci
+y_periodic = false
+
+[mesh:paralleltransform:xzinterpolation]
+type = precomputed

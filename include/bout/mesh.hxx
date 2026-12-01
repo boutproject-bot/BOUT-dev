@@ -252,6 +252,31 @@ public:
   /// Wrapper for GridDataSource::hasVar
   bool sourceHasVar(const std::string& name);
 
+  /// Is this an unstructured FCI mesh?
+  ///
+  /// Unstructured meshes store the nodes of each poloidal plane along x,
+  /// with nz = 1 (see zoidberg.unstructured). They are marked by the grid
+  /// integer `unstructured`.
+  bool isUnstructured();
+
+  /// Layout of the Dirichlet wall nodes of an unstructured mesh: the grid
+  /// integer `wall_layout`, which must be 1: the wall nodes are inside the
+  /// x range (xstart..xend), marked by the grid variable `wall_node` (0
+  /// evolving node, 1 inner wall, 2 outer wall). Throws on unstructured
+  /// grids without `wall_layout = 1` (grids written by older zoidberg
+  /// versions, with the wall nodes in the x guard cells, are refused).
+  /// Returns 0 on other meshes, which have no wall nodes inside the x range.
+  int wallLayout();
+
+  /// Create the regions of the Dirichlet wall nodes of an unstructured
+  /// mesh: RGN_WALL_NODES (`wall_node` > 0), RGN_EVOLVING (RGN_NOBNDRY
+  /// without the wall nodes) and the boundary regions "wall_in" (location
+  /// BNDRY_XIN) and "wall_out" (BNDRY_XOUT) of the wall nodes on this
+  /// processor, which `bndry_xin`/`bndry_xout` = dirichlet_node(...) set.
+  /// Refuses grids without `wall_layout = 1` (see wallLayout()). Does
+  /// nothing on other meshes. Needs the default regions.
+  void createWallBoundaries();
+
   /// Wrapper for GridDataSource::hasXBoundaryGuards
   bool sourceHasXBoundaryGuards();
 
@@ -796,6 +821,12 @@ public:
 protected:
   /// Source for grid data
   GridDataSource* source{nullptr};
+
+  /// Cached result of isUnstructured() (set once a source exists)
+  std::optional<bool> is_unstructured;
+
+  /// Cached result of wallLayout() (set once a source exists)
+  std::optional<int> wall_layout;
 
   /// Coordinate systems at different CELL_LOCs
   std::map<CELL_LOC, std::shared_ptr<Coordinates>> coords_map;

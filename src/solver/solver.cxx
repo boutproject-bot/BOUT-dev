@@ -1562,6 +1562,8 @@ void Solver::post_rhs(BoutReal UNUSED(t)) {
       f.var->applyTDerivBoundary();
     }
   }
+
+  zeroWallNodeDerivs();
 #if CHECK > 2
   {
     TRACE("Solver checking time derivatives");
@@ -1571,6 +1573,26 @@ void Solver::post_rhs(BoutReal UNUSED(t)) {
     }
   }
 #endif
+}
+
+void Solver::zeroWallNodeDerivs() {
+  // Dirichlet wall nodes inside the x range (unstructured grids with
+  // wall_layout = 1) are evolved variables set by their boundary condition:
+  // keep them constant
+  for (const auto& f : f2d) {
+    if (!f.constraint && f.var->getMesh()->wallLayout() == 1) {
+      BOUT_FOR(i, f.var->getMesh()->getRegion2D("RGN_WALL_NODES")) {
+        (*f.F_var)[i] = 0.0;
+      }
+    }
+  }
+  for (const auto& f : f3d) {
+    if (!f.constraint && f.var->getMesh()->wallLayout() == 1) {
+      BOUT_FOR(i, f.var->getMesh()->getRegion3D("RGN_WALL_NODES")) {
+        (*f.F_var)[i] = 0.0;
+      }
+    }
+  }
 }
 
 bool Solver::varAdded(const std::string& name) {
@@ -1605,6 +1627,8 @@ void Solver::add_mms_sources(BoutReal t) {
     *f.F_var += fact->create3D("source", Options::getRoot()->getSection(f.name),
                                f.var->getMesh(), (f.var)->getLocation(), t);
   }
+  // The sources must not evolve the wall nodes either
+  zeroWallNodeDerivs();
 }
 
 // Calculate
@@ -1616,5 +1640,12 @@ void Solver::calculate_mms_error(BoutReal t) {
                                       f.var->getMesh(), (f.var)->getLocation(), t);
 
     *(f.MMS_err) = *(f.var) - solution;
+    // Wall nodes are not part of the solution (set by their boundary
+    // condition)
+    if (f.var->getMesh()->wallLayout() == 1) {
+      BOUT_FOR(i, f.var->getMesh()->getRegion3D("RGN_WALL_NODES")) {
+        (*f.MMS_err)[i] = 0.0;
+      }
+    }
   }
 }
