@@ -113,15 +113,64 @@ PetscCellOperator unstructuredCoupling(Mesh* mesh, int parallel_hops) {
   return coupling;
 }
 
+/// The cells coupled by unstructuredCoupling(), restricted to the cells that
+/// the solver evolves and numbered as the solver numbers them. \p index is
+/// the solver's local number of the first variable of each cell, or negative
+/// where the solver has no unknown. Besides the evolving cells these are the
+/// wall nodes inside the x range, which the solver holds constant.
+Mat solverCellCoupling(Mesh* mesh, const Field3D& index, int n3d, PetscInt nlocal,
+                       int parallel_hops, MPI_Comm comm) {
+  const auto mapping = PetscOperators::Cache::get(mesh)->cellMapping();
+  const PetscInt ncells = nlocal / n3d;
+
+  // One column for each cell of the solver, one row for each cell of the
+  // operators: the cells along x, then the virtual cells beyond the targets
+  const bout::petsc::UniqueMat select{new Mat{nullptr}};
+  // The same matrix type as the operators, also on one processor
+  BOUT_DO_PETSC(MatCreate(comm, select.get()));
+  BOUT_DO_PETSC(MatSetSizes(*select, mapping->localSize(), ncells, PETSC_DETERMINE,
+                            PETSC_DETERMINE));
+  BOUT_DO_PETSC(MatSetType(*select, MATMPIAIJ));
+  BOUT_DO_PETSC(MatMPIAIJSetPreallocation(*select, 1, nullptr, 0, nullptr));
+  PetscInt column_start = 0;
+  BOUT_DO_PETSC(MatGetOwnershipRangeColumn(*select, &column_start, nullptr));
+  PetscInt found = 0;
+  mapping->mapLocalField([&](PetscInt row, const Ind3D& i) {
+    if (index[i] < 0) {
+      return;
+    }
+    const PetscInt column = column_start + (static_cast<PetscInt>(index[i]) / n3d);
+    BOUT_DO_PETSC(
+        MatSetValue(*select, mapping->rowStart() + row, column, 1.0, INSERT_VALUES));
+    ++found;
+  });
+  if (found != ncells) {
+    throw BoutException("Jacobian pattern: the operators in the grid file have {:d} "
+                        "of the {:d} local cells of the solver",
+                        found, ncells);
+  }
+  BOUT_DO_PETSC(MatAssemblyBegin(*select, MAT_FINAL_ASSEMBLY));
+  BOUT_DO_PETSC(MatAssemblyEnd(*select, MAT_FINAL_ASSEMBLY));
+
+  Mat coupling = nullptr;
+  BOUT_DO_PETSC(MatPtAP(unstructuredCoupling(mesh, parallel_hops).raw(), *select,
+                        MAT_INITIAL_MATRIX, PETSC_DEFAULT, &coupling));
+  return coupling;
+}
+
 /// Jacobian pattern on an unstructured mesh: every variable of a cell coupled
 /// to every variable of the cells in unstructuredCoupling()
-PetscErrorCode createUnstructuredPattern(Mat& jacobian, Mesh* mesh, Options& options,
-                                         PetscInt nlocal, int n2d, int n3d,
-                                         MPI_Comm comm) {
+PetscErrorCode createUnstructuredPattern(Mat& jacobian, Mesh* mesh, const Field3D& index,
+                                         Options& options, PetscInt nlocal, int n2d,
+                                         int n3d, MPI_Comm comm) {
   if (n2d != 0) {
     throw BoutException("Jacobian colouring on unstructured meshes supports only "
                         "Field3D variables, but there are {:d} Field2D variables",
                         n2d);
+  }
+  if (n3d < 1) {
+    throw BoutException("Jacobian colouring on unstructured meshes needs at least one "
+                        "Field3D variable");
   }
   const int parallel_hops =
       options["stencil:parallel_hops"]
@@ -135,8 +184,7 @@ PetscErrorCode createUnstructuredPattern(Mat& jacobian, Mesh* mesh, Options& opt
 
   output_progress.write("Setting Jacobian pattern from the unstructured operators\n");
   const bout::petsc::UniqueMat coupling{new Mat{nullptr}};
-  *coupling = PetscOperators::Cache::get(mesh)->cellMapping()->extractEvolvingSubmatrix(
-      unstructuredCoupling(mesh, parallel_hops));
+  *coupling = solverCellCoupling(mesh, index, n3d, nlocal, parallel_hops, comm);
 
   PetscInt row_start = 0;
   PetscInt row_end = 0;
@@ -230,7 +278,7 @@ PetscErrorCode PetscPreconditioner::createJacobianPattern(Field3D& index,
     // The stencils below are in (x, y, z) index space. On unstructured meshes
     // the nodes along x are Morton-ordered triangle-mesh nodes, so use the
     // cells that the stored operators couple instead
-    return createUnstructuredPattern(Jfd, mesh, options, nlocal, n2d, n3d, comm);
+    return createUnstructuredPattern(Jfd, mesh, index, options, nlocal, n2d, n3d, comm);
   }
 
   //////////////////////////////////////////////////
