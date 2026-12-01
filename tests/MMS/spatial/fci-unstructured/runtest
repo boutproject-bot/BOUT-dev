@@ -179,23 +179,24 @@ def make_centroid_grid(n: int, filename: str):
     zu.make_unstructured_grid(filename, pol, field, **layout, wall_layout=WALL_LAYOUT)
 
 
+K2_PARTS = ("k2-cyl", "k2-iso", "k2-centroid")
+
+
 def make_grids(part: str):
     """The grids of this part of the test, built in NPROC processes (they are
     independent), largest first"""
     with ProcessPoolExecutor(NPROC) as pool:
         futures = []
-        if part == "main":
-            pass
-        elif hasattr(zu, "family_spec"):
+        if part == "k2-centroid" and hasattr(zu, "family_spec"):
             for n in reversed(ISO_NLIST):
                 futures.append(
                     pool.submit(make_centroid_grid, n, f"mesh_iso_centroid.{n}.fci.nc")
                 )
-        for n in reversed(ISO_NLIST) if part == "k2" else []:
+        for n in reversed(ISO_NLIST) if part == "k2-iso" else []:
             futures.append(
                 pool.submit(make_test_grid, "bout_mms_iso", n, f"mesh_iso.{n}.fci.nc")
             )
-        for n in reversed(CYLP_NLIST) if part == "k2" else []:
+        for n in reversed(CYLP_NLIST) if part == "k2-cyl" else []:
             gridname = f"mesh_cyl_sheared.{n}.fci.nc"
             futures.append(
                 pool.submit(
@@ -214,11 +215,14 @@ def make_grids(part: str):
         for future in futures:
             future.result()
     # The grids have the wall layout (the cylinder has Dirichlet walls)
-    check_grid = (
-        f"mesh_cyl.{CYL_NLIST[0]}.fci.nc"
-        if part == "main"
-        else f"mesh_iso.{ISO_NLIST[0]}.fci.nc"
-    )
+    check_grid = {
+        "main": f"mesh_cyl.{CYL_NLIST[0]}.fci.nc",
+        "k2-cyl": f"mesh_cyl_sheared.{CYLP_NLIST[0]}.fci.nc",
+        "k2-iso": f"mesh_iso.{ISO_NLIST[0]}.fci.nc",
+        "k2-centroid": f"mesh_iso_centroid.{ISO_NLIST[0]}.fci.nc",
+    }[part]
+    if part == "k2-centroid" and not hasattr(zu, "family_spec"):
+        return
     with Dataset(check_grid) as ds:
         layout = int(ds["wall_layout"][...]) if "wall_layout" in ds.variables else 0
         assert layout == WALL_LAYOUT, (layout, WALL_LAYOUT)
@@ -654,11 +658,12 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--part",
-        choices=("all", "main", "k2"),
+        choices=("all", "main", "k2", *K2_PARTS),
         default="all",
         help="Which cases to run: main (structured-comparison cases, decomposition, "
-        "cylinder) or k2 (sheared cylinder, isotropic and centroid K2 cases); "
-        "the two parts are separate ctest tests",
+        "cylinder), k2-cyl (sheared cylinder), k2-iso (isotropic family, K2 "
+        "energy), k2-centroid (K2 on centroid unknowns), or k2 (the three k2-* "
+        "parts); the parts are separate ctest tests",
     )
     parser.add_argument(
         "--dump-errors",
@@ -691,19 +696,19 @@ if __name__ == "__main__":
         failures.extend(check_decomposition(cases))
         failures.extend(check_cylindrical())
         results.update(cases)
-    if part in ("all", "k2"):
-        make_grids("k2")
+    if part in ("all", "k2", "k2-cyl"):
+        make_grids("k2-cyl")
         failures.extend(check_cylindrical_sheared())
+    if part in ("all", "k2", "k2-iso"):
+        make_grids("k2-iso")
         isotropic, failures_ = check_isotropic()
         failures.extend(failures_)
+        results["isotropic nR=n/8 (record only)"] = isotropic
+    if part in ("all", "k2", "k2-centroid"):
+        make_grids("k2-centroid")
         centroid, failures_ = check_k2_centroid()
         failures.extend(failures_)
-        results.update(
-            {
-                "isotropic nR=n/8 (record only)": isotropic,
-                "K2 isotropic centroid unknowns": centroid,
-            }
-        )
+        results["K2 isotropic centroid unknowns"] = centroid
 
     if args.dump_errors:
         pathlib.Path(args.dump_errors).write_text(json.dumps(results))
