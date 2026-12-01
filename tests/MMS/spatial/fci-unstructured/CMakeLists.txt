@@ -26,8 +26,13 @@ bout_add_mms_test(
   TESTARGS --part k2 --dump-errors fci_operator_errors_k2.json
   EXTRA_DEPENDS MMS-spatial-fci-unstructured
 )
+# TIMEOUT 600 s: locally the parts take 160-180 s in a Debug/CHECK=2 build. The
+# CI Debug/CHECK=2 runner has 2 cores and builds with OpenMP, which takes about
+# twice as long. 600 s is the limit of 10 minutes per test. PYTHONUNBUFFERED
+# makes the progress of runtest visible in the log if a timeout still occurs.
 if(TEST MMS-spatial-fci-unstructured)
   set_tests_properties(
-    MMS-spatial-fci-unstructured MMS-spatial-fci-unstructured-k2 PROPERTIES TIMEOUT 300
+    MMS-spatial-fci-unstructured MMS-spatial-fci-unstructured-k2
+    PROPERTIES TIMEOUT 600 ENVIRONMENT PYTHONUNBUFFERED=1
   )
 endif()
