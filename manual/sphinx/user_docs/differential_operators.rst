@@ -586,7 +586,8 @@ than ``FV::Div_par`` for the same limiter choice.
    template<typename CellEdges = MC>
    Field3D Div_par_mod(const Field3D &f_in, const Field3D &v_in,
                        const Field3D &a, Field3D &flow_ylow,
-                       bool fixflux=true, bool dissipative=false);
+                       bool fixflux=true, bool dissipative=false,
+                       bool reconstruct=false);
 
 
 The extra output argument ``flow_ylow`` stores the flow through the lower
@@ -594,6 +595,21 @@ The extra output argument ``flow_ylow`` stores the flow through the lower
 diagnostic in energy or flux budgets. For FCI fields this diagnostic is
 currently returned as zero. The flag ``dissipative`` activates a local
 Rusanov-flux if used in Fci.
+
+For FCI fields the fluxes are by default calculated from the mid-point
+averages of a cell and its parallel slices, and the limiter is not used. With
+``reconstruct = true`` they are calculated as on field-aligned grids: each
+cell reconstructs :math:`f` and :math:`v` at its two faces with the limiter,
+from its parallel slices, and the flux through a face is split by the fastest
+wave between the values of the cells on either side (the neighbour's face
+values are the parallel slices of the reconstructed fields). At a parallel
+boundary the flux uses the mid-point values (``fixflux``), or the
+reconstructed value of the last cell and the boundary value, as on
+field-aligned grids. ``dissipative`` then has no effect. The reconstruction is
+second order also where the parallel maps interpolate. Limiters that set the
+slope to zero at extrema, such as ``MC``, reduce it to first order there, as
+on field-aligned grids; ``Fromm`` does not limit. ``Div_par_fvv`` has the same
+argument.
 
 
 Parallel momentum flux ``Div_par_fvv``
@@ -606,7 +622,8 @@ for the parallel momentum equation:
 
    template<typename CellEdges = MC>
    Field3D Div_par_fvv(const Field3D &f_in, const Field3D &v_in,
-                       const Field3D &a, bool fixflux=true);
+                       const Field3D &a, bool fixflux=true,
+                       bool reconstruct=false);
 
 
 This is provided separately rather than forming :math:`fv` first, so that the
