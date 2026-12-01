@@ -10,6 +10,7 @@
 #include "bout/difops.hxx"
 #include "bout/field3d.hxx"
 #include "bout/field_factory.hxx"
+#include "bout/fv_ops.hxx"
 #include "bout/globals.hxx"
 #include "bout/options.hxx"
 #include "bout/options_io.hxx"
@@ -36,6 +37,15 @@ int main(int argc, char** argv) {
       norm.g = length_normalisation * length_normalisation;
       norm.J = length_normalisation * length_normalisation * length_normalisation;
       mesh->getCoordinates()->normaliseMetric(norm);
+    }
+    if (Options::root()["dagp"]
+            .doc("Only create the unstructured Div_a_Grad_perp (reads the dagp_us_* "
+                 "arrays and checks them)")
+            .withDefault(false)) {
+      FV::Div_a_Grad_perp_FCI_unstructured::create(mesh, 1.0);
+      output.write("dagp operator created\n");
+      BoutFinalise();
+      return 0;
     }
     const auto par = PetscOperators::Cache::getParallel(mesh);
 
