@@ -99,6 +99,7 @@ for name, expr in (
 # Reconstructing the values at the cell faces does not change the operators
 for name in ("FV_div_par_mod", "FV_div_par_fvv"):
     options[f"{name}_reconstruct_solution"] = f"{name}_solution"
+    options[f"{name}_reconstruct_fromm_solution"] = f"{name}_solution"
 
 options.write("data/BOUT.inp", overwrite=True)
 
@@ -136,6 +137,8 @@ for name in (
     "FV_div_par_fvv",
     "FV_div_par_mod_reconstruct",
     "FV_div_par_fvv_reconstruct",
+    "FV_div_par_mod_reconstruct_fromm",
+    "FV_div_par_fvv_reconstruct_fromm",
     "so_grad_par",
     "so_div_par",
     "so_laplace_par",
@@ -226,6 +229,8 @@ for name in (
     "FV_div_par_fvv",
     "FV_div_par_mod_reconstruct",
     "FV_div_par_fvv_reconstruct",
+    "FV_div_par_mod_reconstruct_fromm",
+    "FV_div_par_fvv_reconstruct_fromm",
     "FV_div_a_grad_perp",
     "FV_div_a_grad_perp_upwind",
     "FV_div_a_grad_perp_flowZ",

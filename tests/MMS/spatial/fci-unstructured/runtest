@@ -49,6 +49,8 @@ OPERATORS = (
     "FV_div_par_fvv",
     "FV_div_par_mod_reconstruct",
     "FV_div_par_fvv_reconstruct",
+    "FV_div_par_mod_reconstruct_fromm",
+    "FV_div_par_fvv_reconstruct_fromm",
     "FV_div_a_grad_perp",
     "FV_div_a_grad_perp_flowZ",
     "FV_div_a_grad_perp_upwind",
@@ -59,12 +61,16 @@ OPERATORS = (
 # reconstruction, so it is expected at order 2.)
 operator_order = {
     "FV_div_par_fvv": 1,
-    # With values reconstructed at the cell faces (limited slopes, as on
-    # field-aligned grids), measured: at n = 64 the l-2 error of div_par_fvv
-    # is 13 times smaller than without, and that of div_par_mod the same;
-    # the orders at the smallest spacing are 1.54 and 1.65 (fits 2.2 and
-    # 2.7). The maximum error of div_par_mod is 6.5 times that without,
-    # probably where the limiter clips the slopes near extrema.
+    # With values reconstructed at the cell faces. The reconstruction is
+    # second order on these meshes, whose maps interpolate: without a
+    # limiter (the _fromm cases, asserted at order 2 like the other
+    # operators) the l-2 error at n = 64 is 4 times (div_par_mod) and 100
+    # times (div_par_fvv) smaller than without reconstruction. The default
+    # limiter (MC) sets the slope to zero next to smooth extrema, as on
+    # field-aligned grids: the maximum error is then first order and the
+    # l-2 error of order 1.5 (measured 1.65 and 1.54 at the smallest
+    # spacing, fits 2.7 and 2.2), which still leaves div_par_fvv 13 times
+    # below the operator without reconstruction.
     "FV_div_par_mod_reconstruct": 1.5,
     "FV_div_par_fvv_reconstruct": 1.5,
 }

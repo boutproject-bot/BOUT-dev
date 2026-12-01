@@ -84,6 +84,11 @@ int main(int argc, char** argv) {
               FV::Div_par_mod(input, K, K, flow_ylow, true, false, true));
   fci_op_test("FV_div_par_fvv_reconstruct", dump, input,
               FV::Div_par_fvv(input, K, K, true, true));
+  // The same without a limiter (no clipping of the slopes at extrema)
+  fci_op_test("FV_div_par_mod_reconstruct_fromm", dump, input,
+              FV::Div_par_mod<FV::Fromm>(input, K, K, flow_ylow, true, false, true));
+  fci_op_test("FV_div_par_fvv_reconstruct_fromm", dump, input,
+              FV::Div_par_fvv<FV::Fromm>(input, K, K, true, true));
 
   // Support operators (PetscOperators::Parallel, matrices from the grid file)
   if (Options::root()["support_operators"]
