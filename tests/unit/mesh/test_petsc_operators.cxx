@@ -14,7 +14,9 @@
 #include "fake_mesh_fixture.hxx"
 #include "test_extras.hxx"
 
+#include <cmath>
 #include <memory>
+#include <vector>
 
 // Reuse the "standard" fixture for FakeMesh
 using PetscMappingTest = FakeMeshFixture;
@@ -150,6 +152,68 @@ TEST_F(PetscOperatorTest, identity_yupdown) {
   EXPECT_EQ(10, result(1, 1, 0));
   EXPECT_EQ(21, result(1, 2, 0));
   EXPECT_EQ(32, result(1, 2, 1));
+}
+
+// Cells outside the mapping (guards, wall nodes, ...) of a PETSc operator
+// result must be defined (zero), not whatever memory the Array store reuses
+TEST_F(PetscOperatorTest, unmapped_cells_zero) {
+  Field3D cell_number{-1.0};
+  Field3D forward_cell_number{-1.0};
+  Field3D backward_cell_number{-1.0};
+
+  cell_number(1, 1, 0) = 0;
+  cell_number(1, 2, 0) = 1;
+  cell_number(1, 2, 1) = 2;
+  forward_cell_number(1, 2, 0) = 3;
+  backward_cell_number(1, 1, 2) = 4;
+
+  auto mapping = std::make_shared<const PetscCellMapping>(
+      cell_number, forward_cell_number, backward_cell_number, 5);
+
+  const auto rows = Array<int>::fromValues({0, 1, 2, 3});
+  const auto cols = Array<int>::fromValues({0, 1, 2});
+  const auto weights = Array<BoutReal>::fromValues({1.0, 1.0, 1.0});
+
+  const PetscCellOperator identity(mapping, mapping, rows, cols, weights);
+
+  Field3D value{0.0};
+  value(1, 1, 0) = 10;
+  value(1, 2, 0) = 21;
+  value(1, 2, 1) = 32;
+  value.splitParallelSlices();
+  value.yup() = -1.0;
+  value.ydown() = -1.0;
+
+  // Fill the Array store with poisoned blocks, so that an uninitialised
+  // result would pick them up
+  constexpr BoutReal poison = 777.0;
+  {
+    std::vector<Field3D> poisoned;
+    for (int n = 0; n < 16; ++n) {
+      poisoned.emplace_back(poison);
+    }
+  }
+
+  const Field3D result = identity(value);
+  ASSERT_TRUE(result.hasParallelSlices());
+
+  for (const auto& i : result.getRegion("RGN_ALL")) {
+    if (cell_number[i] >= 0) {
+      EXPECT_EQ(value[i], result[i]) << "mapped cell " << i.ind;
+    } else {
+      EXPECT_EQ(0.0, result[i]) << "unmapped cell " << i.ind;
+    }
+    if (forward_cell_number[i] < 0) {
+      EXPECT_EQ(0.0, result.yup()[i]) << "unmapped yup cell " << i.ind;
+    } else {
+      EXPECT_TRUE(std::isfinite(result.yup()[i]));
+    }
+    if (backward_cell_number[i] < 0) {
+      EXPECT_EQ(0.0, result.ydown()[i]) << "unmapped ydown cell " << i.ind;
+    } else {
+      EXPECT_TRUE(std::isfinite(result.ydown()[i]));
+    }
+  }
 }
 
 #endif // BOUT_HAS_PETSC
