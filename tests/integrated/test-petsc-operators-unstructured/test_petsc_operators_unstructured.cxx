@@ -146,43 +146,44 @@ int main(int argc, char** argv) {
                       and not par->Div_plus_k2.has_value();
       dump["k2_failure_cached"] = ok ? 1 : 0;
     } else {
-    dump["has_k2"] = use_k2 and par->hasK2() ? 1 : 0;
-    if (not use_k2) {
-      // Nothing else uses K2
-    } else if (par->hasK2()) {
-      Field3D flow;
-      dump["k2_div_bndry"] = par->Div_par_K_Grad_par_k2(K, f, true);
-      dump["k2_div_nobndry"] = par->Div_par_K_Grad_par_k2(K, f, false);
-      dump["k2_laplace_par"] = par->Div_par_Grad_par_k2(f);
-      dump["k2_div_mod"] = Div_par_K_Grad_par_mod(
-          K, f, flow, true, bout::ConductionMethod::PetscOperatorK2);
-      dump["k2_div_variable"] = par->Div_par_K_Grad_par_k2(Kv, g, false);
-      dump["k2_div_mod_variable"] = Div_par_K_Grad_par_mod(
-          Kv, g, flow, false, bout::ConductionMethod::PetscOperatorK2);
-      // Variable K with the Dirichlet values of f at the walls: boundary
-      // fluxes enter through the boundary legs, which hold only their own
-      // face, as in the support operator
-      dump["k2_div_variable_bndry"] = par->Div_par_K_Grad_par_k2(Kv, f, true);
-      dump["so_div_variable_bndry"] = par->Div_par_K_Grad_par(Kv, f, true);
-    } else {
-      // Without the matrices, both entry points must throw a clear error
-      int errors = 0;
-      try {
-        par->Div_par_K_Grad_par_k2(K, f, true);
-      } catch (const BoutException& e) {
-        output.write("Expected error: {}\n", e.what());
-        errors +=
-            std::string(e.what()).find("k2_forward_rows") != std::string::npos ? 1 : 0;
-      }
-      try {
+      dump["has_k2"] = use_k2 and par->hasK2() ? 1 : 0;
+      if (not use_k2) {
+        // Nothing else uses K2
+      } else if (par->hasK2()) {
         Field3D flow;
-        Div_par_K_Grad_par_mod(K, f, flow, true, bout::ConductionMethod::PetscOperatorK2);
-      } catch (const BoutException& e) {
-        errors +=
-            std::string(e.what()).find("k2_forward_rows") != std::string::npos ? 1 : 0;
+        dump["k2_div_bndry"] = par->Div_par_K_Grad_par_k2(K, f, true);
+        dump["k2_div_nobndry"] = par->Div_par_K_Grad_par_k2(K, f, false);
+        dump["k2_laplace_par"] = par->Div_par_Grad_par_k2(f);
+        dump["k2_div_mod"] = Div_par_K_Grad_par_mod(
+            K, f, flow, true, bout::ConductionMethod::PetscOperatorK2);
+        dump["k2_div_variable"] = par->Div_par_K_Grad_par_k2(Kv, g, false);
+        dump["k2_div_mod_variable"] = Div_par_K_Grad_par_mod(
+            Kv, g, flow, false, bout::ConductionMethod::PetscOperatorK2);
+        // Variable K with the Dirichlet values of f at the walls: boundary
+        // fluxes enter through the boundary legs, which hold only their own
+        // face, as in the support operator
+        dump["k2_div_variable_bndry"] = par->Div_par_K_Grad_par_k2(Kv, f, true);
+        dump["so_div_variable_bndry"] = par->Div_par_K_Grad_par(Kv, f, true);
+      } else {
+        // Without the matrices, both entry points must throw a clear error
+        int errors = 0;
+        try {
+          par->Div_par_K_Grad_par_k2(K, f, true);
+        } catch (const BoutException& e) {
+          output.write("Expected error: {}\n", e.what());
+          errors +=
+              std::string(e.what()).find("k2_forward_rows") != std::string::npos ? 1 : 0;
+        }
+        try {
+          Field3D flow;
+          Div_par_K_Grad_par_mod(K, f, flow, true,
+                                 bout::ConductionMethod::PetscOperatorK2);
+        } catch (const BoutException& e) {
+          errors +=
+              std::string(e.what()).find("k2_forward_rows") != std::string::npos ? 1 : 0;
+        }
+        dump["k2_missing_errors"] = errors;
       }
-      dump["k2_missing_errors"] = errors;
-    }
     }
     bout::writeDefaultOutputFile(dump);
   }
