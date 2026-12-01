@@ -111,9 +111,22 @@ int main(int argc, char** argv) {
     g.applyParallelBoundary("parallel_neumann_o1");
     dump["div_variable"] = par->Div_par_K_Grad_par(Kv, g, false);
 
+    // The production entry point with the support operator, which must not
+    // read the K2 matrices of the grid (run on grids with broken K2 matrices)
+    {
+      Field3D flow;
+      dump["so_div_mod"] =
+          Div_par_K_Grad_par_mod(K, f, flow, true, bout::ConductionMethod::PetscOperator);
+    }
+
     // K2 divergence (matrices from the grid file, if present)
-    dump["has_k2"] = par->hasK2() ? 1 : 0;
-    if (par->hasK2()) {
+    const bool use_k2 = Options::root()["k2"]
+                            .doc("Use the K2 divergence (reads the K2 matrices)")
+                            .withDefault(true);
+    dump["has_k2"] = use_k2 and par->hasK2() ? 1 : 0;
+    if (not use_k2) {
+      // Nothing else uses K2
+    } else if (par->hasK2()) {
       Field3D flow;
       dump["k2_div_bndry"] = par->Div_par_K_Grad_par_k2(K, f, true);
       dump["k2_div_nobndry"] = par->Div_par_K_Grad_par_k2(K, f, false);

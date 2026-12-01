@@ -35,7 +35,9 @@
 #   names the missing matrices;
 # * grids with broken K2 matrices stop with their own errors: an unsupported
 #   k2_version, a perturbed weight (not conservative) and a column outside
-#   the leg range;
+#   the leg range; without K2 (k2 = false: the support operator and
+#   Div_par_K_Grad_par_mod(PetscOperator) only) the same grids run, as the
+#   K2 matrices are read only when a K2 operator is used;
 # * the K2 results with the nodes split between 2 ranks (NXPE = 2) are those
 #   on 1 rank, on the straight and on the tilted grid;
 # * normalised metric (length_normalisation = L: g_ij / L^2, J / L^3, as
@@ -97,6 +99,10 @@ def check(path):
         "dV = dy * dagp_us_volume": np.max(np.abs(dV - dyV)) / np.max(dyV),
         "bndry_flux = true: divergence zero": np.max(np.abs(div_t)) / scale,
         "Div_par_Grad_par = bndry_flux = true result": np.max(np.abs(lap - div_t))
+        / scale,
+        "Div_par_K_Grad_par_mod(PetscOperator) = bndry_flux = true result": np.max(
+            np.abs(get("so_div_mod") - div_t)
+        )
         / scale,
         "bndry_flux = false: interior zero": np.max(np.abs(div_f[:, 1:-1])) / scale,
         "bndry_flux = false: -1/dl at the upper wall": np.max(
@@ -312,6 +318,20 @@ def check_broken_k2(grid):
         pathlib.Path(path, "run.log").write_text(out)
         checks[f"K2 broken {name}: stops with '{message}'"] = (
             0.0 if status != 0 and message in out else 1.0
+        )
+        # Without K2 the matrices are not read: the run succeeds
+        path = f"data_k2_{name}_unused"
+        pathlib.Path(path).mkdir(exist_ok=True)
+        shutil.copy("data/BOUT.inp", path)
+        status, out = launch(
+            f"./test_petsc_operators_unstructured -d {path} NYPE=1 mesh:file={broken} "
+            "k2=false",
+            nproc=1,
+            pipe=True,
+        )
+        pathlib.Path(path, "run.log").write_text(out)
+        checks[f"K2 broken {name}, K2 not used: runs without reading them"] = (
+            0.0 if status == 0 and message not in out else 1.0
         )
     return report("broken K2 grids", checks)
 

@@ -468,34 +468,17 @@ PetscOperators::Parallel PetscOperators::getParallel() const {
                interiorLegMask<PetscBackwardLegVector>(backward_leg_boundary_number,
                                                        backward_leg_mapping),
 
-               // K2 divergence: read below if the grid has it
-               std::nullopt, std::nullopt};
+               // K2 divergence: read on first use (hasK2)
+               std::nullopt, std::nullopt, nullptr};
 
   if (mesh->sourceHasVar("k2_forward_weights")
       or mesh->sourceHasVar("k2_backward_weights")) {
-    // The K2 weights contain 1 / dl+- computed by the grid generator from the
-    // metric in the grid file (dl = dy * sqrt(g_22), SI units), whereas the
-    // leg fluxes use the parallel lengths of this mesh, which may be
-    // normalised (Hermes-3 divides g_22 by rho_s0^2 on FCI grids). Convert
-    // the K2 columns to the lengths of this mesh: factor dl_file / dl_mesh
-    // on each leg (1 if the metric is used unchanged).
-    Field3D dl_file = dl;
-    if (mesh->sourceHasVar("dy") and mesh->sourceHasVar("g_22")) {
-      dl_file = meshGetField3D(mesh, "dy") * sqrt(meshGetField3D(mesh, "g_22"));
-    } else {
-      output_warn.write("PetscOperators: dy or g_22 missing in the grid file; the K2 "
-                        "matrices are used with the lengths of this mesh\n");
-    }
-    dl_file.splitParallelSlices();
-    dl_file.yup() = 0.0;
-    dl_file.ydown() = 0.0;
-    dl_file.applyParallelBoundary("parallel_neumann_o1");
-    loadK2(
-        par, PetscForwardLegVector::pointwiseMultiply(dV_leg_plus, inv_dl_plus),
+    // Keep the leg quantities of this mesh needed to read the K2 matrices;
+    // they are read only if a K2 operator is used (P-154)
+    par.k2_source = std::make_shared<const Parallel::K2Source>(Parallel::K2Source{
+        this, PetscForwardLegVector::pointwiseMultiply(dV_leg_plus, inv_dl_plus),
         PetscBackwardLegVector::pointwiseMultiply(dV_leg_minus, inv_dl_minus),
-        PetscForwardLegVector::pointwiseMultiply(par.Interp_plus(dl_file), inv_dl_plus),
-        PetscBackwardLegVector::pointwiseMultiply(par.Interp_minus(dl_file),
-                                                  inv_dl_minus));
+        inv_dl_plus.copy(), inv_dl_minus.copy()});
   }
   return par;
 }
@@ -544,10 +527,43 @@ Operator PetscOperators::readK2Operator(const std::string& direction,
   return Operator(cell_mapping, leg_mapping, rows, columns, weights);
 }
 
-void PetscOperators::loadK2(Parallel& par, const PetscForwardLegVector& scale_plus,
-                            const PetscBackwardLegVector& scale_minus,
-                            const PetscForwardLegVector& length_plus,
-                            const PetscBackwardLegVector& length_minus) const {
+bool PetscOperators::Parallel::hasK2() const {
+  if (k2_source) {
+    // First use: read the matrices. On an error k2_source is kept, so that
+    // every later use throws the same error.
+    k2_source->operators->loadK2(*this, *k2_source);
+    k2_source.reset();
+  }
+  return Div_minus_k2.has_value() and Div_plus_k2.has_value();
+}
+
+void PetscOperators::loadK2(const Parallel& par,
+                            const Parallel::K2Source& source) const {
+  // The K2 weights contain 1 / dl+- computed by the grid generator from the
+  // metric in the grid file (dl = dy * sqrt(g_22), SI units), whereas the
+  // leg fluxes use the parallel lengths of this mesh, which may be
+  // normalised (Hermes-3 divides g_22 by rho_s0^2 on FCI grids). Convert
+  // the K2 columns to the lengths of this mesh: factor dl_file / dl_mesh
+  // on each leg (1 if the metric is used unchanged).
+  Field3D dl_file = Coordinates::FieldMetric{mesh->getCoordinates()->dy()
+                                             * sqrt(mesh->getCoordinates()->g_22())};
+  if (mesh->sourceHasVar("dy") and mesh->sourceHasVar("g_22")) {
+    dl_file = meshGetField3D(mesh, "dy") * sqrt(meshGetField3D(mesh, "g_22"));
+  } else {
+    output_warn.write("PetscOperators: dy or g_22 missing in the grid file; the K2 "
+                      "matrices are used with the lengths of this mesh\n");
+  }
+  dl_file.splitParallelSlices();
+  dl_file.yup() = 0.0;
+  dl_file.ydown() = 0.0;
+  dl_file.applyParallelBoundary("parallel_neumann_o1");
+  const auto& scale_plus = source.scale_plus;
+  const auto& scale_minus = source.scale_minus;
+  const auto length_plus =
+      PetscForwardLegVector::pointwiseMultiply(par.Interp_plus(dl_file), source.inv_dl_plus);
+  const auto length_minus = PetscBackwardLegVector::pointwiseMultiply(
+      par.Interp_minus(dl_file), source.inv_dl_minus);
+
   constexpr int supported_version = 1;
   if (mesh->sourceHasVar("k2_version")) {
     int version{0};

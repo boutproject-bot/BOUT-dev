@@ -1072,13 +1072,35 @@ public:
     /// Flux-reconstructed conservative divergence ("K2"), C ← L+:
     /// drop-in replacement for Div_minus (same sign and scaling, boundary
     /// legs included). Read from the grid file (k2_forward_rows/columns/
-    /// weights) when present, otherwise empty.
-    std::optional<PetscForwardToCellOperator> Div_minus_k2;
+    /// weights) on first use, i.e. by the first call of @ref hasK2 or of a
+    /// K2 operator; empty before that and if the grid has no K2 matrices.
+    mutable std::optional<PetscForwardToCellOperator> Div_minus_k2;
     /// K2 divergence C ← L-, replacing Div_plus (k2_backward_*).
-    std::optional<PetscBackwardToCellOperator> Div_plus_k2;
+    mutable std::optional<PetscBackwardToCellOperator> Div_plus_k2;
 
-    /// True if the grid provides the K2 divergence matrices.
-    bool hasK2() const { return Div_minus_k2.has_value() and Div_plus_k2.has_value(); }
+    /// Leg quantities of this mesh needed to read the K2 matrices, kept by
+    /// @ref getParallel if the grid has them until they are read
+    struct K2Source {
+      /// The operators that assembled this Parallel: must exist at the
+      /// first use of K2 (as in Cache, which releases Parallel first)
+      const PetscOperators* operators;
+      /// dV_leg / dl on the legs (scale of the conservation check)
+      PetscForwardLegVector scale_plus;
+      PetscBackwardLegVector scale_minus;
+      /// 1 / dl of this mesh on the legs
+      PetscForwardLegVector inv_dl_plus;
+      PetscBackwardLegVector inv_dl_minus;
+    };
+    /// Set while the K2 matrices of the grid are not yet read; null if the
+    /// grid has none or they have been read
+    mutable std::shared_ptr<const K2Source> k2_source;
+
+    /// True if the grid provides the K2 divergence matrices. Reads them and
+    /// checks their consistency with this grid on the first call, so that
+    /// grids whose K2 matrices are not used never read them. Collective (PETSc
+    /// matrix assembly): call on all processors, as the K2 operators.
+    /// @throws BoutException if the matrices are inconsistent with the grid
+    bool hasK2() const;
 
     /// @brief Parallel diffusion Div_par(K * Grad_par(f)) with the K2
     /// divergence: as @ref Div_par_K_Grad_par (same leg fluxes, boundary
@@ -1131,14 +1153,11 @@ public:
   };
 
 private:
-  /// Read the K2 divergence matrices (if any) into @p par and check their
-  /// conservation; @p scale_plus / @p scale_minus are dV_leg / dl.
-  /// @p length_plus / @p length_minus convert the 1/dl in the stored weights
-  /// (lengths of the grid file metric) to this mesh: dl_file / dl_mesh per leg.
-  void loadK2(Parallel& par, const PetscForwardLegVector& scale_plus,
-              const PetscBackwardLegVector& scale_minus,
-              const PetscForwardLegVector& length_plus,
-              const PetscBackwardLegVector& length_minus) const;
+  /// Read the K2 divergence matrices of the grid into @p par and check
+  /// their conservation (called by Parallel::hasK2 on first use). The 1/dl
+  /// in the stored weights (lengths of the grid file metric) are converted
+  /// to this mesh: dl_file / dl_mesh per leg.
+  void loadK2(const Parallel& par, const Parallel::K2Source& source) const;
 
   /// Read one K2 CSR matrix (k2_<direction>_rows/columns/weights)
   template <typename Operator>
