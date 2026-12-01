@@ -100,7 +100,7 @@ def check(path):
         "bndry_flux = true: divergence zero": np.max(np.abs(div_t)) / scale,
         "Div_par_Grad_par = bndry_flux = true result": np.max(np.abs(lap - div_t))
         / scale,
-        "Div_par_K_Grad_par_mod(PetscOperator) = bndry_flux = true result": np.max(
+        "Div_par_K_Grad_par_mod(PetscOperator) dispatches to the support operator": np.max(
             np.abs(get("so_div_mod") - div_t)
         )
         / scale,
@@ -318,6 +318,23 @@ def check_broken_k2(grid):
         pathlib.Path(path, "run.log").write_text(out)
         checks[f"K2 broken {name}: stops with '{message}'"] = (
             0.0 if status != 0 and message in out else 1.0
+        )
+        # A caught load failure is cached: matrices unset, no second read
+        path = f"data_k2_{name}_cached"
+        pathlib.Path(path).mkdir(exist_ok=True)
+        shutil.copy("data/BOUT.inp", path)
+        status, out = launch(
+            f"./test_petsc_operators_unstructured -d {path} NYPE=1 mesh:file={broken} "
+            "k2_catch=true",
+            nproc=1,
+            pipe=True,
+        )
+        pathlib.Path(path, "run.log").write_text(out)
+        cached = (
+            collect("k2_failure_cached", path=path, info=False) if status == 0 else 0
+        )
+        checks[f"K2 broken {name}: failure cached, matrices not set"] = (
+            0.0 if cached == 1 else 1.0
         )
         # Without K2 the matrices are not read: the run succeeds
         path = f"data_k2_{name}_unused"

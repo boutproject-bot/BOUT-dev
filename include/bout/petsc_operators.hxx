@@ -26,6 +26,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <exception>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -1081,8 +1082,10 @@ public:
     /// Leg quantities of this mesh needed to read the K2 matrices, kept by
     /// @ref getParallel if the grid has them until they are read
     struct K2Source {
-      /// The operators that assembled this Parallel: must exist at the
-      /// first use of K2 (as in Cache, which releases Parallel first)
+      /// The operators that assembled this Parallel. Lifetime requirement:
+      /// they must not be destroyed or moved before the first hasK2 / K2
+      /// operator call of this Parallel (as in Cache, which releases Parallel
+      /// first); otherwise this pointer dangles.
       const PetscOperators* operators;
       /// dV_leg / dl on the legs (scale of the conservation check)
       PetscForwardLegVector scale_plus;
@@ -1090,15 +1093,26 @@ public:
       /// 1 / dl of this mesh on the legs
       PetscForwardLegVector inv_dl_plus;
       PetscBackwardLegVector inv_dl_minus;
+      /// Parallel length dy * sqrt(g_22) of the mesh (with boundary values),
+      /// used where the grid file has no dy or g_22
+      Field3D dl;
     };
     /// Set while the K2 matrices of the grid are not yet read; null if the
     /// grid has none or they have been read
     mutable std::shared_ptr<const K2Source> k2_source;
+    /// Error of a failed K2 load: later uses rethrow it without reading
+    /// the matrices again. Null if there was no error.
+    mutable std::exception_ptr k2_error;
 
     /// True if the grid provides the K2 divergence matrices. Reads them and
     /// checks their consistency with this grid on the first call, so that
     /// grids whose K2 matrices are not used never read them. Collective (PETSc
     /// matrix assembly): call on all processors, as the K2 operators.
+    /// A failed load is remembered: later calls rethrow the same error
+    /// without reading again, and Div_minus_k2 / Div_plus_k2 stay unset.
+    /// Not thread-safe (mutates members): call outside OpenMP regions.
+    /// The PetscOperators that produced this Parallel must outlive the
+    /// first call (see K2Source::operators, getParallel).
     /// @throws BoutException if the matrices are inconsistent with the grid
     bool hasK2() const;
 
@@ -1128,6 +1142,10 @@ public:
   /// Intermediate Field3D quantities (dl, dV) are computed from the mesh
   /// coordinates and boundary conditions are applied before use.
   ///
+  /// @note If the grid has K2 matrices, the returned Parallel keeps a pointer
+  /// to this PetscOperators until the K2 matrices are loaded (first
+  /// Parallel::hasK2 or K2 operator call): this object must not be destroyed
+  /// or moved before then.
   /// @returns A @ref Parallel struct containing all assembled operators.
   Parallel getParallel() const;
 

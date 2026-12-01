@@ -123,6 +123,29 @@ int main(int argc, char** argv) {
     const bool use_k2 = Options::root()["k2"]
                             .doc("Use the K2 divergence (reads the K2 matrices)")
                             .withDefault(true);
+    if (Options::root()["k2_catch"]
+            .doc("Broken K2 matrices: check that a caught load failure is cached")
+            .withDefault(false)) {
+      // First call throws; the matrices stay unset and the source is
+      // released; the second call rethrows the same error without reading
+      std::string first;
+      std::string second;
+      try {
+        par->hasK2();
+      } catch (const BoutException& e) {
+        first = e.what();
+      }
+      const bool released = par->k2_source == nullptr;
+      try {
+        par->hasK2();
+      } catch (const BoutException& e) {
+        second = e.what();
+      }
+      const bool ok = not first.empty() and first == second and released
+                      and not par->Div_minus_k2.has_value()
+                      and not par->Div_plus_k2.has_value();
+      dump["k2_failure_cached"] = ok ? 1 : 0;
+    } else {
     dump["has_k2"] = use_k2 and par->hasK2() ? 1 : 0;
     if (not use_k2) {
       // Nothing else uses K2
@@ -159,6 +182,7 @@ int main(int argc, char** argv) {
             std::string(e.what()).find("k2_forward_rows") != std::string::npos ? 1 : 0;
       }
       dump["k2_missing_errors"] = errors;
+    }
     }
     bout::writeDefaultOutputFile(dump);
   }

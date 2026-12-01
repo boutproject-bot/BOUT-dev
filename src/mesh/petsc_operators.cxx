@@ -469,7 +469,7 @@ PetscOperators::Parallel PetscOperators::getParallel() const {
                                                        backward_leg_mapping),
 
                // K2 divergence: read on first use (hasK2)
-               std::nullopt, std::nullopt, nullptr};
+               std::nullopt, std::nullopt, nullptr, nullptr};
 
   if (mesh->sourceHasVar("k2_forward_weights")
       or mesh->sourceHasVar("k2_backward_weights")) {
@@ -478,7 +478,7 @@ PetscOperators::Parallel PetscOperators::getParallel() const {
     par.k2_source = std::make_shared<const Parallel::K2Source>(Parallel::K2Source{
         this, PetscForwardLegVector::pointwiseMultiply(dV_leg_plus, inv_dl_plus),
         PetscBackwardLegVector::pointwiseMultiply(dV_leg_minus, inv_dl_minus),
-        inv_dl_plus.copy(), inv_dl_minus.copy()});
+        inv_dl_plus.copy(), inv_dl_minus.copy(), dl});
   }
   return par;
 }
@@ -529,10 +529,20 @@ Operator PetscOperators::readK2Operator(const std::string& direction,
 
 bool PetscOperators::Parallel::hasK2() const {
   if (k2_source) {
-    // First use: read the matrices. On an error k2_source is kept, so that
-    // every later use throws the same error.
-    k2_source->operators->loadK2(*this, *k2_source);
+    // First use: read the matrices. On an error the message is kept and
+    // every later use rethrows it without reading again (the checks are
+    // global, so all processors fail together); the matrices stay unset.
+    const auto source = std::move(k2_source);
     k2_source.reset();
+    try {
+      source->operators->loadK2(*this, *source);
+    } catch (...) {
+      k2_error = std::current_exception();
+      throw;
+    }
+  }
+  if (k2_error) {
+    std::rethrow_exception(k2_error);
   }
   return Div_minus_k2.has_value() and Div_plus_k2.has_value();
 }
@@ -545,8 +555,7 @@ void PetscOperators::loadK2(const Parallel& par,
   // normalised (Hermes-3 divides g_22 by rho_s0^2 on FCI grids). Convert
   // the K2 columns to the lengths of this mesh: factor dl_file / dl_mesh
   // on each leg (1 if the metric is used unchanged).
-  Field3D dl_file = Coordinates::FieldMetric{mesh->getCoordinates()->dy()
-                                             * sqrt(mesh->getCoordinates()->g_22())};
+  Field3D dl_file = source.dl; // the dl of getParallel
   if (mesh->sourceHasVar("dy") and mesh->sourceHasVar("g_22")) {
     dl_file = meshGetField3D(mesh, "dy") * sqrt(meshGetField3D(mesh, "g_22"));
   } else {
@@ -575,10 +584,11 @@ void PetscOperators::loadK2(const Parallel& par,
     }
   }
   // Columns scaled from the lengths of the grid file to those of this mesh
-  par.Div_minus_k2 =
+  // (assigned to par only after all checks have passed)
+  PetscForwardToCellOperator div_minus_k2 =
       readK2Operator<PetscForwardToCellOperator>("forward", forward_leg_mapping)
       * diagonal(length_plus);
-  par.Div_plus_k2 =
+  PetscBackwardToCellOperator div_plus_k2 =
       readK2Operator<PetscBackwardToCellOperator>("backward", backward_leg_mapping)
       * diagonal(length_minus);
 
@@ -590,8 +600,8 @@ void PetscOperators::loadK2(const Parallel& par,
   const auto dV = makePetscCellVector(cell_mapping, par.dV);
   PetscForwardLegVector colsum_plus(forward_leg_mapping);
   PetscBackwardLegVector colsum_minus(backward_leg_mapping);
-  BOUT_DO_PETSC(MatMultTranspose(par.Div_minus_k2->raw(), dV.raw(), colsum_plus.raw()));
-  BOUT_DO_PETSC(MatMultTranspose(par.Div_plus_k2->raw(), dV.raw(), colsum_minus.raw()));
+  BOUT_DO_PETSC(MatMultTranspose(div_minus_k2.raw(), dV.raw(), colsum_plus.raw()));
+  BOUT_DO_PETSC(MatMultTranspose(div_plus_k2.raw(), dV.raw(), colsum_minus.raw()));
   const BoutReal error_plus =
       maskedMaxAbs(colsum_plus, par.Interior_plus) / maxAbs(scale_plus);
   const BoutReal error_minus =
@@ -605,6 +615,8 @@ void PetscOperators::loadK2(const Parallel& par,
         "for this grid?",
         error_plus, error_minus, tolerance);
   }
+  par.Div_minus_k2 = std::move(div_minus_k2);
+  par.Div_plus_k2 = std::move(div_plus_k2);
   PetscReal length_min{0.0};
   PetscReal length_max{0.0};
   PetscReal length_min_minus{0.0};
