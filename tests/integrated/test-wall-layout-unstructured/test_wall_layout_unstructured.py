@@ -50,7 +50,10 @@
 #    on 4 ranks without NXPE: it must stop with the same error before the
 #    processor split. With the check after the split, NXPE = 4 gives 6 x
 #    cells per rank < MXG and the run stopped with "Grid X size must be >=
-#    guard cell size" instead.
+#    guard cell size" instead. The refusal is looked for in stdout and in
+#    the BOUT.log.N of all ranks (rank 0 can be killed by another rank's
+#    MPI_Abort before it writes the error to stdout); "Domain split" must be
+#    in none of them.
 #
 # Negative control: another outer wall value (bndry_xout) on 2 ranks must
 # fail checks 1 and 2.
@@ -463,17 +466,35 @@ def test_wall_layout_unstructured():
             failures.append(f"grid {kind} not refused")
 
     # Check 9: an old layout-0 grid on 4 ranks without NXPE is refused
-    # before the processor split
-    status, out = run("data_layout0_old_np4", layout0_grid(), 4, nxpe=False)
-    ok = (
-        status != 0
-        and REFUSAL in out
-        and "wall_layout is missing" in out
-        and "Domain split" not in out
-    )
+    # before the processor split. Every rank writes the error to its
+    # BOUT.log.N, but only rank 0 to stdout, and the first rank to call
+    # MPI_Abort (100 ms after its message) can kill rank 0 before rank 0 has
+    # written it (a slow or oversubscribed rank 0). So the refusal is looked
+    # for in stdout and all logs of the run, and the processor split must be
+    # in none of them.
+    path = "data_layout0_old_np4"
+    for log in pathlib.Path(path).glob("BOUT.log.*"):
+        log.unlink()  # no logs of an earlier run
+    status, out = run(path, layout0_grid(), 4, nxpe=False)
+    texts = {"stdout": out}
+    for log in sorted(pathlib.Path(path).glob("BOUT.log.*")):
+        texts[log.name] = log.read_text(errors="replace")
+    message = "(wall_layout is missing)"  # only in the formatted message
+    refused_in = [k for k, t in texts.items() if REFUSAL in t and message in t]
+    split_in = [k for k, t in texts.items() if "Domain split" in t]
+    sub = [
+        (f"exit status {status} != 0", status != 0),
+        (f"'{REFUSAL}' ... '{message}' in {refused_in or 'no output'}", bool(refused_in)),
+        (f"'Domain split' in {split_in or 'no output'}", not split_in),
+    ]
+    ok = all(c for _, c in sub)
     print(f"old layout-0 grid, 4 ranks, no NXPE: stops with '{REFUSAL}' before "
           f"the processor split\t... {'PASS' if ok else 'FAIL'}")
     if not ok:
+        for text, c in sub:
+            print(f"  {text}\t... {'PASS' if c else 'FAIL'}")
+        for name, text in texts.items():
+            print(f"  --- tail of {name} ---\n" + "\n".join(text.splitlines()[-15:]))
         failures.append("old layout-0 grid on 4 ranks not refused")
 
     # Negative control: another outer wall value on 2 ranks must be detected
