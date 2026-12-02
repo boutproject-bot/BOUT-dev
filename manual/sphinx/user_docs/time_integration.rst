@@ -965,6 +965,21 @@ divergence and the perpendicular operator, if the grid file has them.
 Two steps cover the parallel support operators, whose divergence is the
 transpose of their gradient. Only ``Field3D`` variables are supported.
 
+The stencils of these operators hold many small weights (an interpolation
+of order 4 uses about 30 nodes), and every variable of a cell is coupled
+to every variable of the coupled cells, so on a production grid the
+pattern can exceed the memory. ``solver:stencil:weight_fraction`` (default
+0: all entries) keeps only the entries of each stored operator that are at
+least this fraction of the largest in their row;
+``weight_fraction_parallel``, ``weight_fraction_k2`` and
+``weight_fraction_perpendicular`` set it separately for the interpolation
+along the field, the flux-reconstructed parallel divergence and the
+perpendicular operator. The start-up log gives the size of the pattern. A
+finite-difference Jacobian on a filtered pattern is not the Jacobian
+restricted to that pattern: a coupling that was left out is added to an
+entry of the same colour in its row. Use it only as a preconditioner,
+with ``solver:matrix_free_operator = true``.
+
 Setting ``solver:force_symmetric_coloring = true``, will make sure
 that the jacobian colouring matrix is symmetric.  This will often
 include a few extra non-zeros that the stencil will miss otherwise

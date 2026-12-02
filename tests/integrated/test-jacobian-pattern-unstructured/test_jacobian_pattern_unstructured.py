@@ -24,6 +24,7 @@
 import shutil
 from pathlib import Path
 
+import netCDF4
 import numpy as np
 from boututils.run_wrapper import build_and_log, launch_safe
 from read_jacobian import load_jacobian, load_petsc_matrix
@@ -63,22 +64,27 @@ OPTIONS = {
 }
 
 
-def jacobian(grid, hops, nproc=1, split=""):
-    path = Path(f"data_{grid}_hops{hops}_np{nproc}")
+def run(grid, hops, nproc=1, split="", tag="", options=""):
+    """Runs the model and returns its directory and the file of the first
+    Jacobian, at the initial state"""
+    path = Path(f"data_{grid}_hops{hops}_np{nproc}{tag}")
     shutil.rmtree(path, ignore_errors=True)
     path.mkdir()
     shutil.copy("data/BOUT.inp", path / "BOUT.inp")
     status, out = launch_safe(
         f"./test_jacobian_pattern_unstructured -d {path} {split} mesh:file={grid}.fci.nc "
-        f"{OPTIONS[grid]} "
+        f"{OPTIONS[grid]} {options} "
         f"solver:stencil:parallel_hops={hops} solver:save_jacobian_index_base=true",
         nproc=nproc,
         pipe=True,
     )
     (path / "run.log").write_text(out)
     assert status == 0, out
-    # The first Jacobian, at the initial state
-    first = min(path.glob("jacobian_*.dat"))
+    return path, min(path.glob("jacobian_*.dat"))
+
+
+def jacobian(grid, hops, nproc=1, split=""):
+    path, first = run(grid, hops, nproc, split)
     (nrows, _), (indptr, _, _) = load_petsc_matrix(first, "sparse")
     print(
         f"{hops} steps, {nproc} processor(s): "
@@ -115,3 +121,109 @@ def test_jacobian_pattern_unstructured():
         # entries
         assert np.array_equal(split != 0, reference != 0)
         assert two_procs < 1e-8
+
+
+# solver:stencil:weight_fraction keeps only the entries of each stored
+# operator that are at least that fraction of the largest in their row. The
+# coupled cells are read from the nonzero structure of the saved Jacobian and
+# compared with the interpolation weights in the grid file.
+
+
+def coupled_cells(grid, options, tag, nproc=1, split=""):
+    """The set of (cell, coupled cell) of the pattern, in the cell numbers of
+    the grid file"""
+    path, first = run(grid, 1, nproc, split, tag, options)
+    ((nrows, _), (indptr, indices, _)), dofs, _ = load_jacobian(
+        path, first, matrix_format="sparse"
+    )
+    with netCDF4.Dataset(f"{grid}.fci.nc") as data:
+        cell_number = np.asarray(data["cell_number"][:])[:, :, 0].astype(int)
+    cell = np.array([cell_number[d["x"], d["y"]] for d in dofs])
+    name = np.array([d["name"] for d in dofs])
+    rows = np.repeat(np.arange(nrows), np.diff(indptr))
+    pairs = {}
+    for variables in (("n", "n"), ("n", "T"), ("T", "n"), ("T", "T")):
+        select = (name[rows] == variables[0]) & (name[indices] == variables[1])
+        pairs[variables] = set(zip(cell[rows[select]], cell[indices[select]]))
+    # Every variable of a cell is coupled to every variable of the coupled cells
+    assert all(p == pairs["n", "n"] for p in pairs.values())
+    return pairs["n", "n"]
+
+
+def interpolation_couplings(grid, fraction):
+    """From the grid file: for each cell the cells in the interpolation
+    stencils at the two ends of its field line (all), and those whose weight
+    is at least `fraction` of the largest of the stencil (kept), both ways
+    round"""
+    with netCDF4.Dataset(f"{grid}.fci.nc") as data:
+        read = lambda name: np.asarray(data[name][:])
+        cell_number = read("cell_number")[:, :, 0].astype(int)
+        everything, kept = set(), set()
+        for direction in ("forward", "backward"):
+            rows = read(f"{direction}_rows").astype(int)
+            columns = read(f"{direction}_columns").astype(int)
+            weights = np.abs(read(f"{direction}_weights"))
+            leg = read(f"{direction}_leg_interior_number")[:, :, 0].astype(int)
+            assert np.all(read(f"{direction}_leg_boundary_number") < 0)
+            for cell, row in zip(cell_number[leg >= 0], leg[leg >= 0]):
+                entries = slice(rows[row], rows[row + 1])
+                largest = weights[entries].max()
+                for column, weight in zip(columns[entries], weights[entries]):
+                    everything.update(((cell, column), (column, cell)))
+                    if weight >= fraction * largest:
+                        kept.update(((cell, column), (column, cell)))
+    return everything, kept
+
+
+def test_jacobian_pattern_weight_fraction():
+    make_grid("grid.fci.nc", dirichlet_walls=False)
+    make_grid("walls.fci.nc", dirichlet_walls=True)
+    build_and_log("Jacobian pattern with solver:stencil:weight_fraction")
+
+    fraction = 0.3
+    everything = coupled_cells("grid", "", "_all")
+    parallel = coupled_cells(
+        "grid", f"solver:stencil:weight_fraction_parallel={fraction}", "_parallel"
+    )
+    filtered = coupled_cells(
+        "grid", f"solver:stencil:weight_fraction={fraction}", "_filtered"
+    )
+    cells = {i for i, _ in everything}
+    print(
+        f"coupled cells per cell: {len(everything) / len(cells):.1f} (all), "
+        f"{len(parallel) / len(cells):.1f} (interpolation filtered), "
+        f"{len(filtered) / len(cells):.1f} (all operators filtered)"
+    )
+    # The filters only take away, and both take something away
+    assert filtered < parallel < everything
+    # Every cell stays coupled to itself
+    assert all((i, i) in filtered for i in cells)
+
+    stencils, large = interpolation_couplings("grid", fraction)
+    # The large interpolation weights are kept, with either filter
+    assert large <= parallel
+    assert large <= filtered
+    # With the interpolation alone filtered, everything that is taken away is
+    # exactly the couplings of the interpolation stencils with a small weight
+    # (the perpendicular operator couples cells of one plane, the stencils
+    # cells of neighbouring planes)
+    removed = everything - parallel
+    assert removed == stencils - large
+    print(
+        f"interpolation: {len(stencils)} couplings, {len(large)} with weight >= "
+        f"{fraction} of the largest; {len(removed)} removed from the pattern"
+    )
+
+    # The same cells on two processors
+    split = coupled_cells(
+        "grid", f"solver:stencil:weight_fraction={fraction}", "_filtered", 2, "NYPE=2"
+    )
+    assert split == filtered
+
+    # With wall nodes inside the x range: runs, and takes entries away
+    walls = coupled_cells("walls", "", "_all")
+    walls_filtered = coupled_cells(
+        "walls", f"solver:stencil:weight_fraction={fraction}", "_filtered"
+    )
+    assert walls_filtered < walls
+    assert all((i, i) in walls_filtered for i, _ in walls)

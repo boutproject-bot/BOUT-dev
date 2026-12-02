@@ -19,6 +19,7 @@
 #include "bout/utils.hxx"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <set>
 #include <string>
@@ -67,12 +68,81 @@ public:
   }
 };
 
+/// largest magnitude in that row, as ones. A fraction of zero or less returns
+/// the operator unchanged. Used to keep only the strongest couplings in the
+/// Jacobian pattern: the interpolation and gradient stencils of unstructured
+/// meshes have many small weights.
+PetscCellOperator largestEntries(PetscCellOperator op, BoutReal fraction) {
+  if (fraction <= 0.0) {
+    return op;
+  }
+  Mat in = op.raw();
+  PetscInt row_start = 0;
+  PetscInt row_end = 0;
+  PetscInt column_start = 0;
+  PetscInt column_end = 0;
+  PetscInt local_rows = 0;
+  PetscInt local_columns = 0;
+  PetscInt global_rows = 0;
+  PetscInt global_columns = 0;
+  BOUT_DO_PETSC(MatGetOwnershipRange(in, &row_start, &row_end));
+  BOUT_DO_PETSC(MatGetOwnershipRangeColumn(in, &column_start, &column_end));
+  BOUT_DO_PETSC(MatGetLocalSize(in, &local_rows, &local_columns));
+  BOUT_DO_PETSC(MatGetSize(in, &global_rows, &global_columns));
+
+  std::vector<std::vector<PetscInt>> kept(static_cast<std::size_t>(local_rows));
+  std::vector<PetscInt> d_nnz(static_cast<std::size_t>(local_rows), 0);
+  std::vector<PetscInt> o_nnz(static_cast<std::size_t>(local_rows), 0);
+  for (PetscInt row = row_start; row < row_end; ++row) {
+    PetscInt ncols = 0;
+    const PetscInt* cols = nullptr;
+    const PetscScalar* values = nullptr;
+    BOUT_DO_PETSC(MatGetRow(in, row, &ncols, &cols, &values));
+    BoutReal largest = 0.0;
+    for (PetscInt k = 0; k < ncols; ++k) {
+      largest = std::max(largest, std::abs(PetscRealPart(values[k])));
+    }
+    const auto local = static_cast<std::size_t>(row - row_start);
+    for (PetscInt k = 0; k < ncols; ++k) {
+      if (largest > 0.0 and std::abs(PetscRealPart(values[k])) >= fraction * largest) {
+        kept[local].push_back(cols[k]);
+        if (cols[k] >= column_start and cols[k] < column_end) {
+          ++d_nnz[local];
+        } else {
+          ++o_nnz[local];
+        }
+      }
+    }
+    BOUT_DO_PETSC(MatRestoreRow(in, row, &ncols, &cols, &values));
+  }
+
+  bout::petsc::UniqueMat out{new Mat{nullptr}};
+  BOUT_DO_PETSC(MatCreate(BoutComm::get(), out.get()));
+  BOUT_DO_PETSC(MatSetType(*out, MATMPIAIJ));
+  BOUT_DO_PETSC(
+      MatSetSizes(*out, local_rows, local_columns, global_rows, global_columns));
+  BOUT_DO_PETSC(MatMPIAIJSetPreallocation(*out, 0, d_nnz.data(), 0, o_nnz.data()));
+  for (PetscInt row = row_start; row < row_end; ++row) {
+    const auto& cols = kept[static_cast<std::size_t>(row - row_start)];
+    const std::vector<PetscScalar> ones(cols.size(), 1.0);
+    BOUT_DO_PETSC(MatSetValues(*out, 1, &row, static_cast<PetscInt>(cols.size()),
+                               cols.data(), ones.data(), INSERT_VALUES));
+  }
+  BOUT_DO_PETSC(MatAssemblyBegin(*out, MAT_FINAL_ASSEMBLY));
+  BOUT_DO_PETSC(MatAssemblyEnd(*out, MAT_FINAL_ASSEMBLY));
+  return {op.getOutMapping(), op.getInMapping(), std::move(out)};
+}
+
 /// Cells coupled by the operators stored for an unstructured mesh, C <- C:
 /// each cell with the interpolation stencils at the ends of its forward and
 /// backward legs, over `parallel_hops` steps along the magnetic field in either
 /// direction, and the cells coupled by the K2 parallel divergence and by the
-/// perpendicular operator, if the grid has them.
-PetscCellOperator unstructuredCoupling(Mesh* mesh, int parallel_hops) {
+/// perpendicular operator, if the grid has them. With a `weight_fraction` > 0
+/// only the entries of an operator that are at least that fraction of the
+/// largest in their row: [0] the interpolation along the field, [1] the K2
+/// divergence, [2] the perpendicular operator.
+PetscCellOperator unstructuredCoupling(Mesh* mesh, int parallel_hops,
+                                       const std::array<BoutReal, 3>& weight_fraction) {
   const auto ops = PetscOperators::Cache::get(mesh);
   const auto forward = ops->forward();
   const auto backward = ops->backward();
@@ -86,7 +156,8 @@ PetscCellOperator unstructuredCoupling(Mesh* mesh, int parallel_hops) {
   ones.ydown() = 1.0;
 
   const auto legs =
-      (inject_forward.transpose() * forward) + (inject_backward.transpose() * backward);
+      largestEntries(inject_forward.transpose() * forward, weight_fraction[0])
+      + largestEntries(inject_backward.transpose() * backward, weight_fraction[0]);
   const auto step = ops->diagonal(ones) + legs + legs.transpose();
   PetscCellOperator coupling = ops->diagonal(ones);
   for (int hop = 0; hop < parallel_hops; ++hop) {
@@ -97,8 +168,11 @@ PetscCellOperator unstructuredCoupling(Mesh* mesh, int parallel_hops) {
   if (parallel->hasK2()) {
     // The flux of a leg goes to the cells that its flux tube overlaps, and
     // depends on the cells of the leg's gradient
-    const auto k2 = (*parallel->Div_minus_k2 * (forward + inject_forward))
-                    + (*parallel->Div_plus_k2 * (backward + inject_backward));
+    const auto k2 =
+        largestEntries(*parallel->Div_minus_k2 * (forward + inject_forward),
+                       weight_fraction[1])
+        + largestEntries(*parallel->Div_plus_k2 * (backward + inject_backward),
+                         weight_fraction[1]);
     coupling = coupling + k2 + k2.transpose();
   }
 
@@ -107,7 +181,8 @@ PetscCellOperator unstructuredCoupling(Mesh* mesh, int parallel_hops) {
         std::dynamic_pointer_cast<FV::Div_a_Grad_perp_FCI_unstructured>(
             FV::Div_a_Grad_perp_FCI::create(mesh, 1.0));
     ASSERT0(perpendicular != nullptr);
-    const auto perpendicular_coupling = perpendicular->coupling();
+    const auto perpendicular_coupling =
+        largestEntries(perpendicular->coupling(), weight_fraction[2]);
     coupling = coupling + perpendicular_coupling + perpendicular_coupling.transpose();
   }
   return coupling;
@@ -119,7 +194,8 @@ PetscCellOperator unstructuredCoupling(Mesh* mesh, int parallel_hops) {
 /// where the solver has no unknown. Besides the evolving cells these are the
 /// wall nodes inside the x range, which the solver holds constant.
 Mat solverCellCoupling(Mesh* mesh, const Field3D& index, int n3d, PetscInt nlocal,
-                       int parallel_hops, MPI_Comm comm) {
+                       int parallel_hops, const std::array<BoutReal, 3>& weight_fraction,
+                       MPI_Comm comm) {
   const auto mapping = PetscOperators::Cache::get(mesh)->cellMapping();
   const PetscInt ncells = nlocal / n3d;
 
@@ -153,7 +229,8 @@ Mat solverCellCoupling(Mesh* mesh, const Field3D& index, int n3d, PetscInt nloca
   BOUT_DO_PETSC(MatAssemblyEnd(*select, MAT_FINAL_ASSEMBLY));
 
   Mat coupling = nullptr;
-  BOUT_DO_PETSC(MatPtAP(unstructuredCoupling(mesh, parallel_hops).raw(), *select,
+  BOUT_DO_PETSC(MatPtAP(unstructuredCoupling(mesh, parallel_hops, weight_fraction).raw(),
+                        *select,
                         MAT_INITIAL_MATRIX, PETSC_DEFAULT, &coupling));
   return coupling;
 }
@@ -182,9 +259,34 @@ PetscErrorCode createUnstructuredPattern(Mat& jacobian, Mesh* mesh, const Field3
                         parallel_hops);
   }
 
+  const BoutReal default_fraction =
+      options["stencil:weight_fraction"]
+          .doc("Unstructured meshes: keep only the entries of each stored operator "
+               "that are at least this fraction of the largest in their row "
+               "(0: all entries)")
+          .withDefault<BoutReal>(0.0);
+  // The same for one kind of operator
+  const std::array<BoutReal, 3> weight_fraction{
+      options["stencil:weight_fraction_parallel"]
+          .doc("weight_fraction for the interpolation along the magnetic field")
+          .withDefault<BoutReal>(default_fraction),
+      options["stencil:weight_fraction_k2"]
+          .doc("weight_fraction for the K2 parallel divergence (conduction, viscosity)")
+          .withDefault<BoutReal>(default_fraction),
+      options["stencil:weight_fraction_perpendicular"]
+          .doc("weight_fraction for the perpendicular operator")
+          .withDefault<BoutReal>(default_fraction)};
+  for (const auto fraction : weight_fraction) {
+    if (fraction < 0.0 or fraction > 1.0) {
+      throw BoutException("solver:stencil:weight_fraction* must be in [0, 1], not {:e}",
+                          fraction);
+    }
+  }
+
   output_progress.write("Setting Jacobian pattern from the unstructured operators\n");
   const bout::petsc::UniqueMat coupling{new Mat{nullptr}};
-  *coupling = solverCellCoupling(mesh, index, n3d, nlocal, parallel_hops, comm);
+  *coupling =
+      solverCellCoupling(mesh, index, n3d, nlocal, parallel_hops, weight_fraction, comm);
 
   PetscInt row_start = 0;
   PetscInt row_end = 0;
@@ -230,6 +332,12 @@ PetscErrorCode createUnstructuredPattern(Mat& jacobian, Mesh* mesh, const Field3
   addOperatorSparsity(jacobian, *coupling);
   PetscCall(MatAssemblyBegin(jacobian, MAT_FINAL_ASSEMBLY));
   PetscCall(MatAssemblyEnd(jacobian, MAT_FINAL_ASSEMBLY));
+  MatInfo info;
+  PetscCall(MatGetInfo(jacobian, MAT_GLOBAL_SUM, &info));
+  PetscInt rows = 0;
+  PetscCall(MatGetSize(jacobian, &rows, nullptr));
+  output_info.write("Jacobian pattern: {:d} rows, {:d} nonzeros ({:.1f} per row)\n", rows,
+                    static_cast<long>(info.nz_used), info.nz_used / rows);
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 } // namespace
