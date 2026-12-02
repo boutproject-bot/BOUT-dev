@@ -967,37 +967,40 @@ Div_a_Grad_perp_FCI_unstructured::Div_a_Grad_perp_FCI_unstructured(Mesh* mesh,
   };
 
   const int n_cells = static_cast<int>(cells->globalSize());
-  auto [grad_rows, grad_cols, grad_weights] = read("dagp_us_gradp", n_cells, false);
-  auto [value_rows, value_cols, value_weights] = read("dagp_us_value", n_cells, false);
-  auto [div_rows, div_cols, div_weights] = read("dagp_us_div", n_facepoints, true);
+  // Every rank reads the whole arrays of an operator (the stored rows of its
+  // cells are not contiguous in the file). Build each operator as soon as its
+  // arrays are read, so that a rank holds the arrays of one operator at a
+  // time: on a 211,000-cell grid the arrays of all seven take 3.1 GB, and
+  // they were all held until the end of this constructor
+  const auto cell_to_face = [&](const std::string& name) {
+    const auto [rows, cols, weights] = read(name, n_cells, false);
+    return PetscCellToFacePointOperator(faces, cells, rows, cols, weights);
+  };
+  const auto face_to_cell = [&](const std::string& name) {
+    const auto [rows, cols, weights] = read(name, n_facepoints, true);
+    return PetscFacePointToCellOperator(cells, faces, rows, cols, weights);
+  };
 
   // The grid data are in metres; convert to normalised units as the
   // structured operator does (its volume is divided by rho_s0^2)
-  impl = std::make_unique<Impl>(Impl{
-      ops, PetscCellToFacePointOperator(faces, cells, grad_rows, grad_cols, grad_weights),
-      PetscCellToFacePointOperator(faces, cells, value_rows, value_cols, value_weights),
-      PetscFacePointToCellOperator(cells, faces, div_rows, div_cols, div_weights)
-          * SQ(rho_s0),
-      std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt});
+  auto grad = cell_to_face("dagp_us_gradp");
+  auto value = cell_to_face("dagp_us_value");
+  auto div = face_to_cell("dagp_us_div") * SQ(rho_s0);
+  impl = std::make_unique<Impl>(Impl{ops, std::move(grad), std::move(value),
+                                     std::move(div), std::nullopt, std::nullopt,
+                                     std::nullopt, std::nullopt, std::nullopt});
 
   if (mesh->sourceHasVar("dagp_us_left_rows")) {
-    auto [l_rows, l_cols, l_weights] = read("dagp_us_left", n_cells, false);
-    auto [r_rows, r_cols, r_weights] = read("dagp_us_right", n_cells, false);
-    impl->left.emplace(faces, cells, l_rows, l_cols, l_weights);
-    impl->right.emplace(faces, cells, r_rows, r_cols, r_weights);
+    impl->left.emplace(cell_to_face("dagp_us_left"));
+    impl->right.emplace(cell_to_face("dagp_us_right"));
   }
   if (mesh->sourceHasVar("dagp_us_flowR_rows")) {
-    auto [fr_rows, fr_cols, fr_weights] = read("dagp_us_flowR", n_facepoints, true);
-    auto [fz_rows, fz_cols, fz_weights] = read("dagp_us_flowZ", n_facepoints, true);
     // Flux vector in normalised units: one length scale (rho_s0) fewer
     // than the divergence
-    impl->flowR.emplace(
-        PetscFacePointToCellOperator(cells, faces, fr_rows, fr_cols, fr_weights)
-        * rho_s0);
-    impl->flowZ.emplace(
-        PetscFacePointToCellOperator(cells, faces, fz_rows, fz_cols, fz_weights)
-        * rho_s0);
+    impl->flowR.emplace(face_to_cell("dagp_us_flowR") * rho_s0);
+    impl->flowZ.emplace(face_to_cell("dagp_us_flowZ") * rho_s0);
   }
+  PetscOperators::releaseReadArrays();
 }
 
 Field3D Div_a_Grad_perp_FCI_unstructured::Impl::apply(const Field3D& a, const Field3D& f,

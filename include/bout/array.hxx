@@ -291,6 +291,23 @@ public:
   }
 
   /*!
+   * Delete the blocks of at least \p min_size elements that are in the
+   * store of the calling thread (released, not in use). Unlike cleanup(),
+   * the store stays in use. Large arrays that are used once, such as the
+   * operator arrays read from an unstructured grid file, otherwise stay
+   * allocated until the end of the run, since nothing else has their size.
+   */
+  static void releaseStored(size_type min_size) {
+    for (auto& [size, blocks] : store()) {
+      if (size >= min_size) {
+        // Deletes the unused blocks. The vector keeps its capacity, which
+        // release() relies on to stay noexcept
+        blocks.clear();
+      }
+    }
+  }
+
+  /*!
    * Returns true if the Array is empty
    */
   bool empty() const noexcept { return ptr == nullptr; }

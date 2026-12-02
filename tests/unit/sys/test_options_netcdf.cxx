@@ -10,12 +10,14 @@
 #include "test_extras.hxx"
 #include "test_tmpfiles.hxx"
 #include "bout/field3d.hxx"
+#include "bout/griddata.hxx"
 #include "bout/mesh.hxx"
 #include "bout/options_io.hxx"
 
 using bout::OptionsIO;
 
 #include <string>
+#include <vector>
 
 #include "fake_mesh_fixture.hxx"
 
@@ -40,6 +42,64 @@ TEST_F(OptionsNetCDFTest, ReadWriteInt) {
   Options data = OptionsIO::create(filename)->read();
 
   EXPECT_EQ(data["test"], 42);
+}
+
+// Large 1D arrays, such as the operator matrices of unstructured grids, are
+// read only when used: every processor reads the grid file and keeps what
+// was read for the whole run
+TEST_F(OptionsNetCDFTest, LargeArrayReadWhenUsed) {
+  constexpr int length = (1 << 20) + 3;
+  const auto int_value = [](int i) { return 3 * i - 1000; };
+  const auto real_value = [](int i) { return 0.25 * i - 7.5; };
+  {
+    Options options;
+    Array<int> ints(length);
+    Array<BoutReal> reals(length);
+    for (int i = 0; i < length; ++i) {
+      ints[i] = int_value(i);
+      reals[i] = real_value(i);
+    }
+    options["ints"] = ints;
+    options["reals"] = reals;
+    // (another group: the writer names the dimension of every 1D array dim_0)
+    options["sub"]["small"] = Array<int>::fromValues({4, 5, 6});
+    OptionsIO::create(filename)->write(options);
+  }
+
+  const Options data = OptionsIO::create(filename)->read();
+  EXPECT_FALSE(data["ints"].is_loaded());
+  EXPECT_FALSE(data["reals"].is_loaded());
+  EXPECT_EQ(data["ints"].getShape(), std::vector<int>{length});
+  EXPECT_TRUE(data["sub"]["small"].is_loaded());
+
+  GridFile grid{filename};
+  Array<int> ints;
+  ASSERT_TRUE(grid.get(ints, "ints"));
+  ASSERT_EQ(ints.size(), length);
+  int wrong = 0;
+  for (int i = 0; i < length; ++i) {
+    wrong += static_cast<int>(ints[i] != int_value(i));
+  }
+  EXPECT_EQ(wrong, 0);
+
+  Array<BoutReal> reals;
+  ASSERT_TRUE(grid.get(reals, "reals"));
+  ASSERT_EQ(reals.size(), length);
+  wrong = 0;
+  for (int i = 0; i < length; ++i) {
+    wrong += static_cast<int>(reals[i] != real_value(i));
+  }
+  EXPECT_EQ(wrong, 0);
+
+  // Part of an array
+  std::vector<int> part;
+  ASSERT_TRUE(grid.get(bout::globals::mesh, part, "ints", 3, length - 3));
+  EXPECT_EQ(part, (std::vector<int>{int_value(length - 3), int_value(length - 2),
+                                    int_value(length - 1)}));
+
+  // A small array is read with the file, as before
+  const auto small = data["sub"]["small"].as<Array<int>>();
+  EXPECT_EQ(std::vector<int>(small.begin(), small.end()), (std::vector<int>{4, 5, 6}));
 }
 
 TEST_F(OptionsNetCDFTest, ReadWriteString) {

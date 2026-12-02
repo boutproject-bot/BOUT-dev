@@ -88,6 +88,31 @@ void readGroup(const std::string& filename, const NcGroup& group, Options& resul
       break;
     }
     case 1: {
+      // Large numeric arrays (the operator matrices of unstructured grids,
+      // several GB in all) are read only when used. Every processor reads a
+      // grid file, and it keeps what was read here for the whole run
+      constexpr std::size_t lazy_min_length = 1U << 20U;
+      const auto length = dims[0].getSize();
+      if (file and length >= lazy_min_length and length <= INT_MAX
+          and (var_type == ncDouble or var_type == ncFloat or var_type == ncInt
+               or var_type == ncShort)) {
+        result[var_name] = Array<double>(0);
+        result[var_name].setLazyShape({static_cast<int>(length)});
+        // The lambda holds a copy of the file pointer, so that the file stays open
+        result[var_name].setLazyLoad(
+            std::make_unique<std::function<Tensor<double>(int, int, int, int, int, int)>>(
+                [file, var](int xstart, int xend, int, int, int, int) {
+                  if (xstart < 0 or xend < xstart) {
+                    throw BoutException("Bad range {} to {}", xstart, xend);
+                  }
+                  Tensor<double> value(xend - xstart + 1, 1, 1);
+                  const std::vector<size_t> index{static_cast<size_t>(xstart)};
+                  const std::vector<size_t> count{static_cast<size_t>(xend - xstart + 1)};
+                  var.getVar(index, count, value.begin());
+                  return value;
+                }));
+        break;
+      }
       if (var_type == ncDouble or var_type == ncFloat) {
         Array<double> value(static_cast<int>(dims[0].getSize()));
         var.getVar(value.begin());

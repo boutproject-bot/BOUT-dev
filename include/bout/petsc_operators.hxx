@@ -921,6 +921,19 @@ public:
   /// @brief The cell-space mapping C shared by all operators on this mesh.
   const PetscCellMappingPtr& cellMapping() const { return cell_mapping; }
 
+  /// @brief Return the memory of operator arrays read from the grid file.
+  ///
+  /// Every rank reads the whole CSR arrays of an operator. When they go out
+  /// of scope, Array keeps their blocks for reuse, and nothing else has their
+  /// size, so they would stay allocated on every rank for the whole run
+  /// (3 GB per rank on a 211,000-cell grid). Call after the operators built
+  /// from them exist.
+  static void releaseReadArrays() {
+    constexpr int min_size = 1 << 20;
+    Array<int>::releaseStored(min_size);
+    Array<BoutReal>::releaseStored(min_size);
+  }
+
   /// @brief Build the forward interpolation operator F: L+ ← C.
   ///
   /// Maps cell-space values to forward leg space using the CSR arrays stored in the

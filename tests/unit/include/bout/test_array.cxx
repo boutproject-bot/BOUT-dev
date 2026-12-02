@@ -258,3 +258,44 @@ TEST_F(ArrayTest, FromValues) {
   EXPECT_EQ(4, a[2]);
   EXPECT_EQ(2, a[3]);
 }
+
+namespace {
+/// ArrayData that counts its instances, to see when Array deletes a block
+struct CountedData : public ArrayData<double> {
+  explicit CountedData(int size) : ArrayData<double>(size) { ++alive; }
+  CountedData(const CountedData&) = delete;
+  CountedData(CountedData&&) = delete;
+  CountedData& operator=(const CountedData&) = delete;
+  CountedData& operator=(CountedData&&) = delete;
+  ~CountedData() { --alive; }
+  static int alive;
+};
+int CountedData::alive = 0;
+using CountedArray = Array<double, CountedData>;
+} // namespace
+
+TEST(ArrayStoreTest, ReleaseStored) {
+  const int before = CountedData::alive;
+  {
+    const CountedArray large(1000);
+    const CountedArray small(10);
+  }
+  // Both blocks are kept in the store for reuse
+  EXPECT_EQ(CountedData::alive, before + 2);
+
+  // Deletes the stored blocks of at least 1000 elements
+  CountedArray::releaseStored(1000);
+  EXPECT_EQ(CountedData::alive, before + 1);
+
+  // The store is still in use
+  {
+    const CountedArray again(1000);
+  }
+  EXPECT_EQ(CountedData::alive, before + 2);
+
+  // Blocks in use are not deleted
+  const CountedArray used(2000);
+  CountedArray::releaseStored(1);
+  EXPECT_EQ(CountedData::alive, before + 1);
+  EXPECT_EQ(used.size(), 2000);
+}

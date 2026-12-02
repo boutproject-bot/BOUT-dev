@@ -14,8 +14,10 @@
 #include <bout/utils.hxx>
 
 #include <algorithm>
+#include <cmath>
 #include <iterator>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -466,11 +468,37 @@ void GridFile::readField(Mesh* m, const std::string& name, int UNUSED(ys), int U
   }
 }
 
+namespace {
+/// A 1D array of the grid file, read now if the reader left it to be read
+/// when used (large arrays, see OptionsNetCDF)
+template <typename T>
+Array<T> readArray(const Options& option) {
+  if (option.is_loaded()) {
+    return option.as<Array<T>>();
+  }
+  const auto shape = option.getShape();
+  if (shape.size() != 1) {
+    throw BoutException("Grid variable {} is not one-dimensional", option.str());
+  }
+  const int length = shape[0];
+  const auto values = option.doLazyLoad(0, length - 1, 0, 0, 0, 0);
+  Array<T> result(length);
+  for (int i = 0; i < length; ++i) {
+    if constexpr (std::is_integral_v<T>) {
+      result[i] = static_cast<T>(std::lround(values(i, 0, 0)));
+    } else {
+      result[i] = static_cast<T>(values(i, 0, 0));
+    }
+  }
+  return result;
+}
+} // namespace
+
 bool GridFile::get(Array<int>& var, const std::string& name) {
   if (not data.isSet(name)) {
     return false;
   }
-  var = data[name].as<Array<int>>();
+  var = readArray<int>(data[name]);
   return true;
 }
 
@@ -478,7 +506,7 @@ bool GridFile::get(Array<BoutReal>& var, const std::string& name) {
   if (not data.isSet(name)) {
     return false;
   }
-  var = data[name].as<Array<BoutReal>>();
+  var = readArray<BoutReal>(data[name]);
   return true;
 }
 
@@ -491,7 +519,7 @@ bool GridFile::get([[maybe_unused]] Mesh* m, [[maybe_unused]] std::vector<int>& 
     return false;
   }
 
-  const auto full_var = data[name].as<Array<int>>();
+  const auto full_var = readArray<int>(data[name]);
 
   // Check size
   if (full_var.size() < len + offset) {
@@ -516,7 +544,7 @@ bool GridFile::get(Mesh* UNUSED(m), std::vector<BoutReal>& var, const std::strin
     return false;
   }
 
-  const auto full_var = data[name].as<Array<BoutReal>>();
+  const auto full_var = readArray<BoutReal>(data[name]);
   const auto* it = std::begin(full_var);
   std::advance(it, offset);
   std::copy_n(it, len, std::begin(var));

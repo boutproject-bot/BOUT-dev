@@ -256,15 +256,19 @@ PetscOperators::PetscOperators(Mesh* mesh)
 }
 
 PetscForwardOperator PetscOperators::forward() const {
-  return PetscForwardOperator(
+  PetscForwardOperator op(
       forward_leg_mapping, cell_mapping, meshGetArray<int>("forward_rows"),
       meshGetArray<int>("forward_columns"), meshGetArray<BoutReal>("forward_weights"));
+  releaseReadArrays();
+  return op;
 }
 
 PetscBackwardOperator PetscOperators::backward() const {
-  return PetscBackwardOperator(
+  PetscBackwardOperator op(
       backward_leg_mapping, cell_mapping, meshGetArray<int>("backward_rows"),
       meshGetArray<int>("backward_columns"), meshGetArray<BoutReal>("backward_weights"));
+  releaseReadArrays();
+  return op;
 }
 
 template <typename LegTag>
@@ -619,6 +623,7 @@ void PetscOperators::loadK2(const Parallel& par,
   }
   par.Div_minus_k2 = std::move(div_minus_k2);
   par.Div_plus_k2 = std::move(div_plus_k2);
+  releaseReadArrays();
   PetscReal length_min{0.0};
   PetscReal length_max{0.0};
   PetscReal length_min_minus{0.0};
