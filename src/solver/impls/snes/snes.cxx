@@ -76,6 +76,31 @@ PetscErrorCode FormScaledFunctionForColoring(void* UNUSED(snes), Vec x, Vec f,
   return static_cast<SNESSolver*>(ctx)->scaled_rhs_function(x, f, true);
 }
 
+/// Finite-difference Jacobian \p matrix at \p x with the colouring
+/// \p coloring, whose function is \p function with the context \p ctx.
+///
+/// The function value at x is taken from that function.
+/// SNESComputeJacobianDefaultColor takes the residual of the nonlinear solver
+/// instead whenever x is the solver's current solution, while the perturbed
+/// values always come from the colouring's function. The two are not the
+/// same: the colouring's function is called with linear = true, which a
+/// model may evaluate differently, and for an exported right-hand-side or
+/// scaled Jacobian it is another function altogether (the residual of the
+/// backward Euler forms contains (x - x0) / dt). The difference of the two
+/// base values, divided by the finite-difference step, would be added to
+/// every entry of the row.
+PetscErrorCode coloredJacobian(SNES snes, Vec x, Mat matrix, MatFDColoring coloring,
+                               PetscErrorCode (*function)(void*, Vec, Vec, void*),
+                               void* ctx) {
+  Vec base = nullptr;
+  PetscCall(VecDuplicate(x, &base));
+  PetscCall(function(snes, x, base, ctx));
+  PetscCall(MatFDColoringSetF(coloring, base));
+  PetscCall(MatFDColoringApply(matrix, coloring, x, snes));
+  PetscCall(VecDestroy(&base));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 /// Apply a PETSc vector operation either to whole vectors or to matching
 /// constrained subvectors selected by ``indices``.
 ///
@@ -716,9 +741,12 @@ void SNESSolver::saveDiagnosticJacobian(bout::JacobianExportKind kind, Vec x_sol
 
   Mat diagnostic_jacobian = diagnostic_preconditioner.jacobian();
   BOUT_DO_PETSC(MatZeroEntries(diagnostic_jacobian));
-  BOUT_DO_PETSC(SNESComputeJacobianDefaultColor(snes, x_evaluate, diagnostic_jacobian,
-                                                diagnostic_jacobian,
-                                                diagnostic_preconditioner.coloring()));
+  BOUT_DO_PETSC(coloredJacobian(snes, x_evaluate, diagnostic_jacobian,
+                                diagnostic_preconditioner.coloring(),
+                                kind == bout::JacobianExportKind::rhs
+                                    ? FormRawFunctionForColoring
+                                    : FormScaledFunctionForColoring,
+                                this));
   exportMatrixAndMetadata(kind, diagnostic_jacobian);
 
   if (physical_x != nullptr) {
@@ -2165,18 +2193,23 @@ namespace {
 ///   Jac)
 PetscErrorCode ComputeJacobianScaledColor(SNES snes, Vec x1, Mat Jac, Mat Jac_new,
                                           void* ctx) {
-  PetscErrorCode err = SNESComputeJacobianDefaultColor(snes, x1, Jac, Jac_new, ctx);
-  CHKERRQ(err);
-
-  if ((err != 0) or (ctx == nullptr)) {
-    return err;
+  if (ctx == nullptr) {
+    return SNESComputeJacobianDefaultColor(snes, x1, Jac, Jac_new, ctx);
   }
 
   // Get the the SNESSolver pointer from the function call context
   SNESSolver* fctx = nullptr;
-  err = MatFDColoringGetFunction(static_cast<MatFDColoring>(ctx), nullptr,
-                                 reinterpret_cast<void**>(&fctx));
-  CHKERRQ(err);
+  PetscCall(MatFDColoringGetFunction(static_cast<MatFDColoring>(ctx), nullptr,
+                                     reinterpret_cast<void**>(&fctx)));
+
+  // As SNESComputeJacobianDefaultColor, but with the function value at x1
+  // from the colouring's function (see coloredJacobian)
+  PetscCall(coloredJacobian(snes, x1, Jac_new, static_cast<MatFDColoring>(ctx),
+                            FormFunctionForColoring, fctx));
+  if (Jac != Jac_new) {
+    PetscCall(MatAssemblyBegin(Jac, MAT_FINAL_ASSEMBLY));
+    PetscCall(MatAssemblyEnd(Jac, MAT_FINAL_ASSEMBLY));
+  }
 
   // Call the SNESSolver function
   PetscCall(fctx->scaleJacobian(Jac_new));

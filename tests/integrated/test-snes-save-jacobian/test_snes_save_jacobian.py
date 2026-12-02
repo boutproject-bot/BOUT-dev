@@ -120,3 +120,48 @@ def test_rhs_jacobian(assert_success_in_shell):
 
     sparse_gf = extract_block(sparse_matrix, dofs, "g", "f")
     np.testing.assert_allclose(to_numpy_dense(sparse_gf), 0.5 * np.eye(16))
+
+
+def test_rhs_jacobian_after_first_iteration(assert_success_in_shell):
+    # A new Jacobian in every iteration, over several steps: all but the first
+    # are taken at a state that differs from the start of the step. The model
+    # is linear, so every one of them is the same matrix.
+    assert_success_in_shell(
+        "./test_snes_save_jacobian "
+        "solver:jacobian_export_kind=rhs "
+        "solver:jacobian_export_prefix=later_jacobian "
+        "solver:lag_jacobian=1 solver:jacobian_persists=false "
+        "nout=4 timestep=0.5"
+    )
+
+    data_dir = TEST_DIR / "data"
+    matrix_files = sorted(data_dir.glob("later_jacobian*.dat"))
+    assert len(matrix_files) >= 3
+
+    expected_matrix = np.kron(np.eye(16), np.array([[-0.1, 0.0], [0.5, -1.0]]))
+    for matrix_file in matrix_files:
+        dense_matrix, _, _ = load_jacobian(
+            data_dir=data_dir, matrix_filename=matrix_file, matrix_format="dense"
+        )
+        np.testing.assert_allclose(dense_matrix, expected_matrix, atol=1e-6)
+
+
+def test_jacobian_of_model_using_linear(assert_success_in_shell):
+    # The model adds a constant source only when it is not evaluated for the
+    # Jacobian (linear = false). The Jacobian of the system does not change.
+    assert_success_in_shell(
+        "./test_snes_save_jacobian "
+        "solver:jacobian_export_prefix=linear_jacobian "
+        "model:source=0.3"
+    )
+
+    data_dir = TEST_DIR / "data"
+    matrix_files = sorted(data_dir.glob("linear_jacobian*.dat"))
+    assert len(matrix_files) >= 1
+
+    expected_matrix = np.kron(np.eye(16), np.array([[-1.1, 0.0], [0.5, -2.0]]))
+    for matrix_file in matrix_files:
+        dense_matrix, _, _ = load_jacobian(
+            data_dir=data_dir, matrix_filename=matrix_file, matrix_format="dense"
+        )
+        np.testing.assert_allclose(dense_matrix, expected_matrix, atol=1e-6)
