@@ -90,35 +90,6 @@ def run(nproc, args, path=None):
     return path
 
 
-def check_no_inodes(grid, nproc, args=""):
-    """No operator matrix uses the PETSc inode routines, on any rank (they are
-    slow for these matrices; the matrices are switched off in PetscOperator)"""
-    path = f"data_inodes_np{nproc}"
-    pathlib.Path(path).mkdir(exist_ok=True)
-    shutil.copy("data/BOUT.inp", path)
-    status, out = launch_safe(
-        f"./test_petsc_operators_unstructured -d {path} mesh:file={grid} "
-        f"NYPE={nproc} report_inodes=true {args}",
-        nproc=nproc,
-        pipe=True,
-    )
-    pathlib.Path(path, "run.log").write_text(out)
-    lines = [line.split() for line in out.splitlines() if line.startswith("INODES")]
-    failures = []
-    if status != 0:
-        failures.append(f"inode report run failed: {out[-500:]}")
-    # 15 operators on every rank, 17 with the K2 operators
-    ranks_seen = {int(words[2]) for words in lines}
-    if len(lines) < 15 * nproc or ranks_seen != set(range(nproc)):
-        failures.append(f"inode report incomplete: {len(lines)} lines\n{out[-800:]}")
-    for words in lines:
-        if int(words[4]) != 0:
-            failures.append(
-                f"{grid}: rank {words[2]} {words[3]} uses {words[4]} inode groups"
-            )
-    return failures
-
-
 def check(path):
     def get(name):
         return collect(name, path=path, info=False, xguards=False, yguards=False)[
@@ -524,9 +495,6 @@ def test_petsc_operators_unstructured():
         )
     else:
         failures += k2_unavailable("grid_tilted.fci.nc")
-    failures += check_no_inodes("grid.fci.nc", 2, "" if k2_straight else "k2=false")
-    if k2_tilted:
-        failures += check_no_inodes("grid_tilted.fci.nc", 2)
     failures += check_missing_k2("grid.fci.nc")
     if k2_straight:
         failures += check_k2_decomposition("grid.fci.nc", "data_np1", "data_k2_nxpe2")

@@ -949,8 +949,9 @@ Div_a_Grad_perp_FCI_unstructured::Div_a_Grad_perp_FCI_unstructured(Mesh* mesh,
       local_facepoints.push_back(fp);
     }
   }
-  const auto faces =
-      std::make_shared<const PetscFacePointMapping>(n_facepoints, local_facepoints);
+  // Same inode setting as the cell space (see PetscIndexMapping::noInodes)
+  const auto faces = std::make_shared<const PetscFacePointMapping>(
+      n_facepoints, local_facepoints, cells->noInodes());
 
   // Columns of the cell-space matrices are stored cell numbers; grids may
   // omit the parallel-boundary virtual cells (numbered last), so ncols can
