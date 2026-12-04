@@ -693,6 +693,30 @@ template Field3D Div_par_fvv_heating<WENO3>(const Field3D& f_in, const Field3D& 
 template Field3D Div_a_Grad_perp_limit<WENO3>(const Field3D& a, const Field3D& g,
                                               const Field3D& f);
 
+std::vector<Field3D> Div_a_Grad_perp_FCI::apply(const std::vector<Term>& terms,
+                                                std::vector<Field3D>* flow_x,
+                                                std::vector<Field3D>* flow_z,
+                                                bool upwinding) const {
+  if ((flow_x == nullptr) != (flow_z == nullptr)) {
+    throw BoutException("Div_a_Grad_perp_FCI::apply: pass both flow vectors or none");
+  }
+  if (flow_x != nullptr) {
+    flow_x->assign(terms.size(), Field3D{});
+    flow_z->assign(terms.size(), Field3D{});
+  }
+  std::vector<Field3D> result;
+  result.reserve(terms.size());
+  for (std::size_t i = 0; i < terms.size(); ++i) {
+    const auto& term = terms[i];
+    if (flow_x != nullptr) {
+      result.push_back((*this)(term.a, *term.f, (*flow_x)[i], (*flow_z)[i], upwinding));
+    } else {
+      result.push_back((*this)(term.a, *term.f, upwinding));
+    }
+  }
+  return result;
+}
+
 std::map<Mesh*, std::weak_ptr<Div_a_Grad_perp_FCI>>
     Div_a_Grad_perp_FCI_structured::op_cache;
 std::map<Mesh*, std::weak_ptr<Div_a_Grad_perp_FCI>>
@@ -867,7 +891,15 @@ struct Div_a_Grad_perp_FCI_unstructured::Impl {
   mutable std::optional<Work> work;
 
   Field3D apply(const Field3D& a, const Field3D& f, bool upwinding, Field3D* flow_R,
-                Field3D* flow_Z) const;
+                Field3D* flow_Z) const {
+    gradient(f);
+    return fromGradient(a, f, upwinding, flow_R, flow_Z);
+  }
+  /// Face gradient of f, into work->grad_face
+  void gradient(const Field3D& f) const;
+  /// Div(a Grad_perp(f)) from the face gradient of f in work->grad_face
+  Field3D fromGradient(const Field3D& a, const Field3D& f, bool upwinding,
+                       Field3D* flow_R, Field3D* flow_Z) const;
 };
 
 namespace {
@@ -1001,10 +1033,7 @@ Div_a_Grad_perp_FCI_unstructured::Div_a_Grad_perp_FCI_unstructured(Mesh* mesh,
   }
 }
 
-Field3D Div_a_Grad_perp_FCI_unstructured::Impl::apply(const Field3D& a, const Field3D& f,
-                                                      bool upwinding, Field3D* flow_R,
-                                                      Field3D* flow_Z) const {
-  ASSERT1_FIELDS_COMPATIBLE(a, f);
+void Div_a_Grad_perp_FCI_unstructured::Impl::gradient(const Field3D& f) const {
   const auto& cells = ops->cellMapping();
   if (not work) {
     const auto faces =
@@ -1014,12 +1043,20 @@ Field3D Div_a_Grad_perp_FCI_unstructured::Impl::apply(const Field3D& a, const Fi
                       PetscFacePointVector(faces), PetscFacePointVector(faces),
                       PetscFacePointVector(faces)});
   }
+  packCellsInto(cells, f, work->f_cells);
+  grad.apply(work->f_cells, work->grad_face);
+}
+
+Field3D Div_a_Grad_perp_FCI_unstructured::Impl::fromGradient(const Field3D& a,
+                                                             const Field3D& f,
+                                                             bool upwinding,
+                                                             Field3D* flow_R,
+                                                             Field3D* flow_Z) const {
+  ASSERT1_FIELDS_COMPATIBLE(a, f);
   auto& w = *work;
-  packCellsInto(cells, a, w.a_cells);
-  packCellsInto(cells, f, w.f_cells);
+  packCellsInto(ops->cellMapping(), a, w.a_cells);
   const auto& a_cells = w.a_cells;
   const auto& grad_face = w.grad_face;
-  grad.apply(w.f_cells, w.grad_face);
 
   auto& a_face = w.a_face;
   if (upwinding) {
@@ -1087,6 +1124,39 @@ Field3D Div_a_Grad_perp_FCI_unstructured::operator()(const Field3D& a, const Fie
                                                      bool upwinding) const {
   return impl->apply(a, f, upwinding, &flow_xlow, &flow_zlow);
 }
+
+std::vector<Field3D> Div_a_Grad_perp_FCI_unstructured::apply(
+    const std::vector<Term>& terms, std::vector<Field3D>* flow_x,
+    std::vector<Field3D>* flow_z, bool upwinding) const {
+  if ((flow_x == nullptr) != (flow_z == nullptr)) {
+    throw BoutException("Div_a_Grad_perp_FCI::apply: pass both flow vectors or none");
+  }
+  const std::size_t n = terms.size();
+  if (flow_x != nullptr) {
+    flow_x->assign(n, Field3D{});
+    flow_z->assign(n, Field3D{});
+  }
+  // One gradient per distinct f, then the terms that share it, with the same
+  // PETSc calls as operator() (bitwise the same results)
+  std::vector<Field3D> result(n);
+  std::vector<bool> done(n, false);
+  for (std::size_t i = 0; i < n; ++i) {
+    if (done[i]) {
+      continue;
+    }
+    impl->gradient(*terms[i].f);
+    for (std::size_t j = i; j < n; ++j) {
+      if (not done[j] and terms[j].f == terms[i].f) {
+        result[j] = impl->fromGradient(
+            terms[j].a, *terms[j].f, upwinding,
+            flow_x != nullptr ? &(*flow_x)[j] : nullptr,
+            flow_z != nullptr ? &(*flow_z)[j] : nullptr);
+        done[j] = true;
+      }
+    }
+  }
+  return result;
+}
 #else
 Div_a_Grad_perp_FCI_unstructured::Div_a_Grad_perp_FCI_unstructured(
     [[maybe_unused]] Mesh* mesh, [[maybe_unused]] BoutReal rho_s0) {
@@ -1103,6 +1173,14 @@ Div_a_Grad_perp_FCI_unstructured::operator()([[maybe_unused]] const Field3D& a,
 Field3D Div_a_Grad_perp_FCI_unstructured::operator()(
     [[maybe_unused]] const Field3D& a, [[maybe_unused]] const Field3D& f,
     [[maybe_unused]] Field3D& flow_xlow, [[maybe_unused]] Field3D& flow_zlow,
+    [[maybe_unused]] bool upwinding) const {
+  throw BoutException("Compile BOUT++ with PETSc to run on unstructured meshes!");
+}
+
+std::vector<Field3D> Div_a_Grad_perp_FCI_unstructured::apply(
+    [[maybe_unused]] const std::vector<Term>& terms,
+    [[maybe_unused]] std::vector<Field3D>* flow_x,
+    [[maybe_unused]] std::vector<Field3D>* flow_z,
     [[maybe_unused]] bool upwinding) const {
   throw BoutException("Compile BOUT++ with PETSc to run on unstructured meshes!");
 }

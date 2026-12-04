@@ -1,5 +1,7 @@
 #include "gtest/gtest.h"
 #include <cmath>
+#include <cstring>
+#include <vector>
 
 #include "bout/bout_types.hxx"
 #include "bout/boutexception.hxx"
@@ -39,6 +41,68 @@ TEST_F(FVOpsTest, Div_a_Grad_perp_FCI_coeffs) {
   const Field3D a{1.0}, f{1.0};
   (*op)(a, f, true);
   (*op)(a, f, false);
+}
+
+TEST_F(FVOpsTest, Div_a_Grad_perp_FCI_batch) {
+  static_cast<FakeMesh*>(bout::globals::mesh)
+      ->setGridDataSource(new FakeGridDataSource({{"dagp_fv_XX", 1.0},
+                                                  {"dagp_fv_XZ", 0.3},
+                                                  {"dagp_fv_ZX", 0.2},
+                                                  {"dagp_fv_ZZ", 0.7},
+                                                  {"dagp_fv_volume", 2.0}}));
+  const auto op = FV::Div_a_Grad_perp_FCI::create(mesh, 1);
+
+  const auto field = [](BoutReal k) {
+    Field3D result{0.0};
+    BOUT_FOR_SERIAL(i, result.getRegion("RGN_ALL")) {
+      result[i] = std::sin((k * i.x()) + (0.3 * i.y())) + std::cos(0.7 * k * i.z());
+    }
+    return result;
+  };
+  // Bitwise equal in the region the operator sets
+  const auto same = [](const Field3D& x, const Field3D& y) {
+    BOUT_FOR_SERIAL(i, x.getRegion("RGN_NOBNDRY")) {
+      if (std::memcmp(&x[i], &y[i], sizeof(BoutReal)) != 0) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const Field3D f0 = field(1.0);
+  const Field3D f1 = field(2.0);
+  const std::vector<const Field3D*> fs{&f0, &f1};
+  const auto coefficient = [&](int k) { return 1.0 + (0.1 * k * field(0.5 + k)); };
+
+  for (const std::vector<int>& which_f :
+       std::vector<std::vector<int>>{{0}, {0, 0}, {0, 0, 0, 1}, {0, 1, 0, 1, 1}}) {
+    for (const bool upwinding : {false, true}) {
+      std::vector<FV::Div_a_Grad_perp_FCI::Term> terms;
+      for (std::size_t k = 0; k < which_f.size(); ++k) {
+        terms.push_back({coefficient(static_cast<int>(k)), fs[which_f[k]]});
+      }
+      std::vector<Field3D> flow_x;
+      std::vector<Field3D> flow_z;
+      const auto with_flows = op->apply(terms, &flow_x, &flow_z, upwinding);
+      const auto without_flows = op->apply(terms, nullptr, nullptr, upwinding);
+      ASSERT_EQ(with_flows.size(), which_f.size());
+      ASSERT_EQ(without_flows.size(), which_f.size());
+      ASSERT_EQ(flow_x.size(), which_f.size());
+      ASSERT_EQ(flow_z.size(), which_f.size());
+      for (std::size_t k = 0; k < which_f.size(); ++k) {
+        const Field3D a_k = coefficient(static_cast<int>(k));
+        Field3D single_x;
+        Field3D single_z;
+        const Field3D single = (*op)(a_k, *fs[which_f[k]], single_x, single_z, upwinding);
+        EXPECT_TRUE(same(with_flows[k], single));
+        EXPECT_TRUE(same(flow_x[k], single_x));
+        EXPECT_TRUE(same(flow_z[k], single_z));
+        EXPECT_TRUE(same(without_flows[k], (*op)(a_k, *fs[which_f[k]], upwinding)));
+      }
+    }
+  }
+
+  std::vector<Field3D> flow_x;
+  EXPECT_THROW(op->apply({{f0, &f1}}, &flow_x, nullptr, false), BoutException);
 }
 
 namespace {

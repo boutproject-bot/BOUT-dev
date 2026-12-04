@@ -1,0 +1,48 @@
+# Batch call of the unstructured perpendicular operator
+# (FV::Div_a_Grad_perp_FCI::apply, terms with the same f share one face
+# gradient):
+#
+# * the result and the flows of every term are bitwise those of a single
+#   operator() call, for 1 to 5 terms with repeated and distinct f, with and
+#   without flows, with and without upwinding; the coefficients are
+#   temporaries held by the terms;
+# * the same f object with other data in a second batch call gives the
+#   result for the new data.
+#
+# Run on 1, 2 and 3 ranks (NXPE: the face gradients need ghost cells).
+
+from boutdata.collect import collect
+from boututils.run_wrapper import build_and_log, launch_safe
+from zoidberg.unstructured import make_test_grid
+
+
+def get(name):
+    return collect(name, path="data", info=False)
+
+
+def test_dagp_unstructured_batch():
+    make_test_grid("bout_mms_cyl", 32, filename="grid.fci.nc", ny=3, wall_layout=1)
+    build_and_log("Perpendicular operator batch call")
+
+    failures = []
+    for nproc in (1, 2, 3):
+        status, out = launch_safe(
+            f"./test_dagp_unstructured_batch NXPE={nproc}", nproc=nproc, pipe=True
+        )
+        with open(f"run_np{nproc}.log", "w") as log:
+            log.write(out)
+        assert status == 0, out
+        differences = int(get("differences"))
+        follows = int(get("follows_data"))
+        max_result = float(get("max_result"))
+        print(
+            f"{nproc} ranks: {differences} differences, follows data {follows}, "
+            f"max |result| {max_result:.3e}"
+        )
+        if differences != 0:
+            failures.append(f"{nproc} ranks: batch differs from single calls")
+        if follows != 1:
+            failures.append(f"{nproc} ranks: result does not follow the data of f")
+        if not max_result > 0:
+            failures.append(f"{nproc} ranks: results are zero")
+    assert not failures, failures

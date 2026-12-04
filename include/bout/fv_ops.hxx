@@ -15,6 +15,7 @@
 
 #include <map>
 #include <memory>
+#include <vector>
 
 namespace FV {
 /// Vorticity:
@@ -213,6 +214,25 @@ public:
   virtual Field3D operator()(const Field3D& a, const Field3D& f,
                              bool upwinding) const = 0;
 
+  /// One term Div(a Grad_perp(f)) of a batch call. a is held by value (a
+  /// copy shares the data), so it may be built from a temporary; f points to
+  /// a field of the caller that outlives the call
+  struct Term {
+    Field3D a;
+    const Field3D* f;
+  };
+
+  /// Several terms in one call: the same results as one operator() call per
+  /// term, in the order of @p terms. Terms whose f points to the same object
+  /// may share work (the unstructured operator computes the gradient of each
+  /// distinct f once). Every rank must pass the same sequence of terms.
+  /// @param[out] flow_x, flow_z  Flows of each term (see operator()), or
+  ///                             nullptr (both) for none
+  virtual std::vector<Field3D> apply(const std::vector<Term>& terms,
+                                     std::vector<Field3D>* flow_x,
+                                     std::vector<Field3D>* flow_z,
+                                     bool upwinding) const;
+
   static std::shared_ptr<Div_a_Grad_perp_FCI> create(Mesh* mesh, BoutReal rho_s0);
 };
 
@@ -265,6 +285,9 @@ public:
   Field3D operator()(const Field3D& a, const Field3D& f, Field3D& flow_xlow,
                      Field3D& flow_zlow, bool upwinding) const override;
   Field3D operator()(const Field3D& a, const Field3D& f, bool upwinding) const override;
+  std::vector<Field3D> apply(const std::vector<Term>& terms, std::vector<Field3D>* flow_x,
+                             std::vector<Field3D>* flow_z,
+                             bool upwinding) const override;
   Div_a_Grad_perp_FCI_unstructured(Mesh* mesh, BoutReal rho_s0);
   ~Div_a_Grad_perp_FCI_unstructured() override;
 
