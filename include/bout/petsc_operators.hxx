@@ -117,6 +117,11 @@ public:
   /// Entry @c i corresponds to global PETSc row <tt>rowStart() + i</tt>.
   const std::vector<int>& localStoredIndices() const { return local_stored_indices; }
 
+  /// @brief Should operator matrices of this space not use the PETSc inode routines?
+  ///
+  /// Set for unstructured meshes, see @ref PetscOperator.
+  bool noInodes() const { return no_inodes; }
+
   /// @brief Convert a locally owned stored index to its global PETSc row index.
   ///
   /// @param stored_index A mesh-file stored index that must be owned by this rank.
@@ -154,6 +159,7 @@ protected:
   void buildPermutation(PetscInt nlocal, PetscInt nglobal,
                         const std::vector<int>& stored_indices);
 
+  bool no_inodes{false}; ///< Operators of this space switch off PETSc inode routines.
   PetscInt global_size{0}; ///< Total global row count.
   PetscInt row_start{0};   ///< First global PETSc row owned locally.
   PetscInt row_end{0};     ///< One-past-last global PETSc row owned locally.
@@ -202,8 +208,11 @@ public:
   ///                             boundary virtual cells. Negative entries are skipped.
   /// @param total_cells          Total number of cells in the global cell space,
   ///                             as computed by the Python weights module.
+  /// @param no_inodes            Operators of this space do not use the PETSc inode
+  ///                             routines (unstructured meshes).
   PetscCellMapping(const Field3D& cell_number, const Field3D& forward_cell_number,
-                   const Field3D& backward_cell_number, int total_cells);
+                   const Field3D& backward_cell_number, int total_cells,
+                   bool no_inodes = false);
 
   /// @brief Build the region of evolving interior cells from a cell-number field.
   ///
@@ -362,7 +371,10 @@ public:
   /// @param total_legs        Global number of leg rows in this space.
   /// @param local_leg_indices Stored leg indices owned by this MPI rank. Duplicates
   ///                          are removed internally before building the permutation.
-  PetscLegMapping(int total_legs, std::vector<int> local_leg_indices);
+  /// @param no_inodes         Operators of this space do not use the PETSc inode
+  ///                          routines (unstructured meshes).
+  PetscLegMapping(int total_legs, std::vector<int> local_leg_indices,
+                  bool no_inodes = false);
 };
 
 /// @brief Shared-pointer alias for a const PetscLegMapping.
@@ -597,6 +609,7 @@ public:
                 Array<int> cols, Array<BoutReal> weights)
       : out_mapping(std::move(out_mapping)), in_mapping(std::move(in_mapping)) {
     assembleFromCSR(rows, cols, weights);
+    disableInodes();
   }
 
   /// @brief Construct an operator from an already-assembled PETSc Mat.
@@ -609,7 +622,9 @@ public:
   PetscOperator(std::shared_ptr<const PetscIndexMapping> out_mapping,
                 std::shared_ptr<const PetscIndexMapping> in_mapping, UniqueMat mat)
       : out_mapping(std::move(out_mapping)), in_mapping(std::move(in_mapping)),
-        mat_operator(std::move(mat)) {}
+        mat_operator(std::move(mat)) {
+    disableInodes();
+  }
 
   // Operators are non-copyable (PETSc matrices are expensive to copy) but movable.
   PetscOperator(const PetscOperator&) = delete;
@@ -772,6 +787,23 @@ public:
   }
 
 private:
+  /// @brief Do not use the PETSc inode routines for this matrix.
+  ///
+  /// Local blocks of these matrices can contain runs of empty rows, which makes
+  /// PETSc use its inode kernel, several times slower than the plain AIJ kernel.
+  /// Only for the spaces of unstructured meshes (@ref PetscIndexMapping::noInodes),
+  /// structured meshes keep PETSc's default.
+  /// The matrix is already assembled, so it is assembled again to drop the
+  /// inode data that PETSc created.
+  void disableInodes() {
+    if (!out_mapping->noInodes() and !in_mapping->noInodes()) {
+      return;
+    }
+    BOUT_DO_PETSC(MatSetOption(*mat_operator, MAT_USE_INODES, PETSC_FALSE));
+    BOUT_DO_PETSC(MatAssemblyBegin(*mat_operator, MAT_FINAL_ASSEMBLY));
+    BOUT_DO_PETSC(MatAssemblyEnd(*mat_operator, MAT_FINAL_ASSEMBLY));
+  }
+
   /// @brief Assemble the operator matrix from a mesh-file CSR representation.
   ///
   /// Iterates over the locally owned output rows (identified via

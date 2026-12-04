@@ -136,7 +136,8 @@ std::optional<Field3D> PetscCellMapping::readWallNode(const Field3D& cell_number
 
 PetscCellMapping::PetscCellMapping(const Field3D& cell_number,
                                    const Field3D& forward_cell_number,
-                                   const Field3D& backward_cell_number, int total_cells)
+                                   const Field3D& backward_cell_number, int total_cells,
+                                   bool no_inodes)
     : cell_number(cell_number), forward_cell_number(forward_cell_number),
       backward_cell_number(backward_cell_number), wall_node(readWallNode(cell_number)),
       evolving_region(create_region(cell_number, wallNodePtr())),
@@ -144,6 +145,7 @@ PetscCellMapping::PetscCellMapping(const Field3D& cell_number,
       xout_region(create_region_xout(cell_number, wallNodePtr())),
       yup_region(create_region(forward_cell_number)),
       ydown_region(create_region(backward_cell_number)) {
+  this->no_inodes = no_inodes;
   std::vector<int> local_indices;
   const auto push_region = [&](const Region<Ind3D>& region, const Field3D& values) {
     BOUT_FOR_SERIAL(i, region) { local_indices.push_back(ROUND(values[i])); }
@@ -157,7 +159,9 @@ PetscCellMapping::PetscCellMapping(const Field3D& cell_number,
                    local_indices);
 }
 
-PetscLegMapping::PetscLegMapping(int total_legs, std::vector<int> local_leg_indices) {
+PetscLegMapping::PetscLegMapping(int total_legs, std::vector<int> local_leg_indices,
+                                 bool no_inodes) {
+  this->no_inodes = no_inodes;
   std::ranges::sort(local_leg_indices);
   local_leg_indices.erase(std::unique(local_leg_indices.begin(), local_leg_indices.end()),
                           local_leg_indices.end());
@@ -223,7 +227,8 @@ PetscOperators::PetscOperators(Mesh* mesh)
       cell_mapping(std::make_shared<PetscCellMapping>(
           meshGetField3D(mesh, "cell_number"),
           meshGetField3D(mesh, "forward_cell_number"),
-          meshGetField3D(mesh, "backward_cell_number"), meshGetInt("total_cells"))),
+          meshGetField3D(mesh, "backward_cell_number"), meshGetInt("total_cells"),
+          mesh->isUnstructured())),
       forward_leg_interior_number(meshGetField3D(mesh, "forward_leg_interior_number")),
       forward_leg_boundary_number(meshGetField3D(mesh, "forward_leg_boundary_number")),
       backward_leg_interior_number(meshGetField3D(mesh, "backward_leg_interior_number")),
@@ -249,10 +254,11 @@ PetscOperators::PetscOperators(Mesh* mesh)
     }
   });
 
-  forward_leg_mapping = std::make_shared<PetscLegMapping>(meshGetInt("n_forward_legs"),
-                                                          std::move(local_forward_legs));
+  forward_leg_mapping = std::make_shared<PetscLegMapping>(
+      meshGetInt("n_forward_legs"), std::move(local_forward_legs), mesh->isUnstructured());
   backward_leg_mapping = std::make_shared<PetscLegMapping>(
-      meshGetInt("n_backward_legs"), std::move(local_backward_legs));
+      meshGetInt("n_backward_legs"), std::move(local_backward_legs),
+      mesh->isUnstructured());
 }
 
 PetscForwardOperator PetscOperators::forward() const {

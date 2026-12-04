@@ -216,4 +216,56 @@ TEST_F(PetscOperatorTest, unmapped_cells_zero) {
   }
 }
 
+namespace {
+/// Number of inode groups PETSc uses in the local (diagonal) block of
+/// an MPIAIJ matrix; 0 if the inode routines are switched off
+PetscInt localInodeCount(Mat mat) {
+  Mat diag{nullptr};
+  Mat offdiag{nullptr};
+  const PetscInt* colmap{nullptr};
+  BOUT_DO_PETSC(MatMPIAIJGetSeqAIJ(mat, &diag, &offdiag, &colmap));
+  PetscInt node_count{0};
+  PetscInt* sizes{nullptr};
+  PetscInt limit{0};
+  BOUT_DO_PETSC(MatInodeGetInodeSizes(diag, &node_count, &sizes, &limit));
+  return node_count;
+}
+} // namespace
+
+// Operator matrices of unstructured meshes must not use the PETSc inode
+// routines: the inode kernel is much slower than plain AIJ for these
+// matrices. Structured meshes keep PETSc's default (bit-identical results).
+TEST_F(PetscOperatorTest, no_inode_routines) {
+  Field3D cell_number{-1.0};
+  const Field3D forward_cell_number{-1.0};
+  const Field3D backward_cell_number{-1.0};
+
+  cell_number(1, 1, 0) = 0;
+  cell_number(1, 2, 0) = 1;
+  cell_number(1, 2, 1) = 2;
+  cell_number(1, 3, 0) = 3;
+
+  // Rows 0-2 have the same non-zero pattern, so PETSc would make an inode of them
+  const auto rows = Array<int>::fromValues({0, 2, 4, 6, 7});
+  const auto cols = Array<int>::fromValues({0, 1, 0, 1, 0, 1, 3});
+  const auto weights = Array<BoutReal>::fromValues({1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0});
+
+  // Structured mesh: inodes are used (the test matrix would use them)
+  {
+    auto mapping = std::make_shared<const PetscCellMapping>(
+        cell_number, forward_cell_number, backward_cell_number, 4, false);
+    const PetscCellOperator op(mapping, mapping, rows, cols, weights);
+    EXPECT_GT(localInodeCount(op.raw()), 0);
+  }
+
+  auto mapping = std::make_shared<const PetscCellMapping>(
+      cell_number, forward_cell_number, backward_cell_number, 4, true);
+  const PetscCellOperator op(mapping, mapping, rows, cols, weights);
+  EXPECT_EQ(0, localInodeCount(op.raw()));
+
+  // Operators made from existing operators
+  EXPECT_EQ(0, localInodeCount((op * op).raw()));
+  EXPECT_EQ(0, localInodeCount(op.transpose().raw()));
+}
+
 #endif // BOUT_HAS_PETSC

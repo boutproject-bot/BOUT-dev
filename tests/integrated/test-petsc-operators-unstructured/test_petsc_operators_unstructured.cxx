@@ -18,6 +18,7 @@
 #include "bout/parallel_boundary_op.hxx"
 #include "bout/petsc_operators.hxx"
 
+#include <cstdio>
 #include <memory>
 #include <string>
 
@@ -47,6 +48,61 @@ int main(int argc, char** argv) {
       BoutFinalise();
       return 0;
     }
+    if (Options::root()["report_inodes"]
+            .doc("Print how many inode groups PETSc uses in the local block of each "
+                 "operator matrix, then stop")
+            .withDefault(false)) {
+      {
+        const auto par = PetscOperators::Cache::getParallel(mesh);
+        // Triggers creation of the K2 operators too
+        Field3D K{1.0, mesh};
+        mesh->communicate(K);
+        K.applyParallelBoundary("parallel_neumann_o1");
+        Field3D g{1.0, mesh};
+        mesh->communicate(g);
+        g.applyParallelBoundary("parallel_neumann_o1");
+        const bool with_k2 = Options::root()["k2"].withDefault(true);
+        if (with_k2) {
+          par->Div_par_K_Grad_par_k2(K, g, true);
+      }
+      const auto report = [&](const std::string& name, Mat mat) {
+        Mat diag{nullptr};
+        Mat offdiag{nullptr};
+        const PetscInt* colmap{nullptr};
+        BOUT_DO_PETSC(MatMPIAIJGetSeqAIJ(mat, &diag, &offdiag, &colmap));
+        PetscInt node_count{0};
+        PetscInt* sizes{nullptr};
+        PetscInt limit{0};
+        BOUT_DO_PETSC(MatInodeGetInodeSizes(diag, &node_count, &sizes, &limit));
+        // Every rank reports (output only writes on rank 0)
+        std::printf("INODES rank %d %s %d\n", BoutComm::rank(), name.c_str(),
+                    static_cast<int>(node_count));
+        std::fflush(stdout);
+      };
+      report("Grad_par", par->Grad_par.raw());
+      report("Div_par", par->Div_par.raw());
+      report("Div_par_Grad_par", par->Div_par_Grad_par.raw());
+      report("Grad_minus", par->Grad_minus.raw());
+      report("Grad_plus", par->Grad_plus.raw());
+      report("Div_minus", par->Div_minus.raw());
+      report("Div_plus", par->Div_plus.raw());
+      report("Backward", par->Backward.raw());
+      report("Forward", par->Forward.raw());
+      report("Inject_minus", par->Inject_minus.raw());
+      report("Inject_plus", par->Inject_plus.raw());
+      report("Interp_minus", par->Interp_minus.raw());
+      report("Interp_plus", par->Interp_plus.raw());
+      report("Restrict_minus", par->Restrict_minus.raw());
+      report("Restrict_plus", par->Restrict_plus.raw());
+      if (with_k2) {
+        report("Div_minus_k2", par->Div_minus_k2->raw());
+        report("Div_plus_k2", par->Div_plus_k2->raw());
+      }
+      }
+      BoutFinalise();
+      return 0;
+    }
+
     const auto par = PetscOperators::Cache::getParallel(mesh);
 
     // f linear along the (straight) field lines, with its values at the
