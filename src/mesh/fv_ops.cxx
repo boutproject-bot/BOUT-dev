@@ -925,10 +925,9 @@ struct Div_a_Grad_perp_FCI_unstructured::Impl {
   /// Ghosted input vectors of the own kernel, four values per cell or face
   /// point (one vector per matrix: its ghosts are the matrix's off-rank
   /// columns). The matrix arrays themselves are read from PETSc at every
-  /// call; the vectors are made again if a matrix has changed.
+  /// call. The matrices are not modified after the constructor, so the
+  /// kernel is made once.
   struct Kernel {
-    /// PETSc object states of grad, value, div, flowR, flowZ when made
-    std::vector<PetscObjectState> states;
     /// All matrices MPIAIJ, flows with the columns of div; otherwise the
     /// batch call uses the PETSc path
     bool usable{false};
@@ -1343,15 +1342,10 @@ Div_a_Grad_perp_FCI_unstructured::Impl::currentKernel() const {
     mats.push_back(flowR->raw());
     mats.push_back(flowZ->raw());
   }
-  std::vector<PetscObjectState> states(mats.size());
-  for (std::size_t m = 0; m < mats.size(); ++m) {
-    BOUT_DO_PETSC(PetscObjectStateGet(reinterpret_cast<PetscObject>(mats[m]), &states[m]));
-  }
-  if (kernel and kernel->states == states) {
+  if (kernel) {
     return *kernel;
   }
   kernel.emplace();
-  kernel->states = states;
   kernel->usable = true;
   for (Mat mat : mats) {
     PetscBool is_mpiaij{PETSC_FALSE};
