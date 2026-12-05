@@ -536,13 +536,14 @@ def test_wall_layout_unstructured():
         if not ok:
             failures.append(f"grid {kind} not refused")
     # A wall_placement other than 0 or 1 is refused at mesh load too, not
-    # only when the dump file is written (its stack trace shows outputVars)
+    # only when the dump file is written (BoutMesh::load prints "Option MXG"
+    # right after the check, so it is absent from a refused run)
     status, out = run("data_placement2", control_grid("placement2"), 1)
     ok = (
         status != 0
         and "unstructured grids must have wall_placement = 0 or 1" in out
         and "found wall_placement = 2" in out
-        and "outputVars" not in out  # not first found when writing the dump file
+        and "Option MXG" not in out  # mesh load stopped before printing it
     )
     print(f"grid with wall_placement = 2: stops at mesh load"
           f"\t... {'PASS' if ok else 'FAIL'}")
