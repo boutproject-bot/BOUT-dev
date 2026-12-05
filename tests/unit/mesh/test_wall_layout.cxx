@@ -264,6 +264,149 @@ TEST_F(WallLayoutTest, MissingWallNodeThrows) {
   EXPECT_THROW(mesh->createWallBoundaries(), BoutException);
 }
 
+/// Grids without wall_placement are read as 0 (walls at the x ends); a
+/// restart file must have the same value (absent = 0 on both sides)
+TEST_F(WallLayoutTest, WallPlacement) {
+  EXPECT_EQ(mesh->wallPlacement(), 0);
+  Options restart;
+  EXPECT_NO_THROW(mesh->checkRestartWallPlacement(restart));
+  restart["wall_placement"] = 0;
+  EXPECT_NO_THROW(mesh->checkRestartWallPlacement(restart));
+  restart["wall_placement"].force(1);
+  EXPECT_THAT([&]() { mesh->checkRestartWallPlacement(restart); },
+              ::testing::ThrowsMessage<BoutException>(::testing::HasSubstr(
+                  "The restart file has wall_placement = 1, the grid wall_placement "
+                  "= 0")));
+}
+
+TEST_F(WallLayoutTest, OtherPlacementRefused) {
+  grid["wall_placement"] = 2;
+  static_cast<FakeMesh*>(mesh)->setGridDataSource(new FakeGridDataSource(grid));
+  EXPECT_THAT([]() { mesh->wallPlacement(); },
+              ::testing::ThrowsMessage<BoutException>(
+                  ::testing::HasSubstr("found wall_placement = 2")));
+}
+
+/// Unstructured mesh with the wall nodes spread along x (wall_placement =
+/// 1): x = 1 evolving, x = 2 inner wall, x = 3 evolving, x = 4 outer wall,
+/// x = 5 evolving, x = 0 and 6 padding; y = 1, 2 inside, nz = 1. Cell
+/// numbers: the evolving cells in x order, then the inner and the outer
+/// wall cells
+class WallPlacementTest : public FakeMeshFixture_tmpl<7, 4, 1> {
+public:
+  WallPlacementTest() {
+    Field3D wall_node{-1.0, mesh};
+    Field3D cell_number{-1.0, mesh};
+    int number = 0;
+    for (int x : {1, 3, 5, 2, 4}) {
+      for (int y = 1; y <= 2; ++y) {
+        wall_node(x, y, 0) = (x == 2) ? 1 : (x == 4) ? 2 : 0;
+        cell_number(x, y, 0) = number++;
+      }
+    }
+    grid["unstructured"] = 1;
+    grid["wall_layout"] = 1;
+    grid["wall_placement"] = 1;
+    grid["wall_node"] = wall_node;
+    grid["cell_number"] = cell_number;
+    auto* fake_mesh = static_cast<FakeMesh*>(mesh);
+    fake_mesh->setGridDataSource(new FakeGridDataSource(grid));
+    fake_mesh->createBoundaries();
+    mesh->createWallBoundaries();
+  }
+
+  static std::set<std::pair<int, int>> column(int x) { return {{x, 1}, {x, 2}}; }
+
+  /// (x, y) of the cells in a region
+  static std::set<std::pair<int, int>> cells(const std::string& name) {
+    std::set<std::pair<int, int>> result;
+    for (const auto& i : mesh->getRegion3D(name)) {
+      result.emplace(i.x(), i.y());
+    }
+    return result;
+  }
+
+  Options grid;
+};
+
+TEST_F(WallPlacementTest, Regions) {
+  EXPECT_EQ(mesh->wallPlacement(), 1);
+  std::set<std::pair<int, int>> expected = column(2);
+  expected.merge(column(4));
+  EXPECT_EQ(cells("RGN_WALL_NODES"), expected);
+  expected = column(1);
+  expected.merge(column(3));
+  expected.merge(column(5));
+  EXPECT_EQ(cells("RGN_EVOLVING"), expected);
+  EXPECT_EQ(mesh->getRegion2D("RGN_EVOLVING").size(), 6);
+}
+
+TEST_F(WallPlacementTest, DirichletNode) {
+  Field3D f{1.0, mesh};
+  f.applyBoundary("dirichlet_node(9.0)");
+  for (const auto& reg : mesh->getBoundaries()) {
+    if (reg->label == "wall_in" or reg->label == "wall_out") {
+      std::set<std::pair<int, int>> visited;
+      auto* legacy = reg->getLegacyPointer();
+      for (legacy->first(); !legacy->isDone(); legacy->next()) {
+        visited.emplace(legacy->x, legacy->y);
+      }
+      EXPECT_EQ(visited, column(reg->label == "wall_in" ? 2 : 4));
+    }
+  }
+  for (int y = 1; y <= 2; ++y) {
+    for (int x : {2, 4}) {
+      EXPECT_DOUBLE_EQ(f(x, y, 0), 9.0);
+    }
+    for (int x : {1, 3, 5}) {
+      EXPECT_DOUBLE_EQ(f(x, y, 0), 1.0);
+    }
+  }
+}
+
+TEST_F(WallPlacementTest, RestartCheck) {
+  Options restart;
+  EXPECT_THAT([&]() { mesh->checkRestartWallPlacement(restart); },
+              ::testing::ThrowsMessage<BoutException>(::testing::HasSubstr(
+                  "The restart file has wall_placement = 0, the grid wall_placement "
+                  "= 1")));
+  restart["wall_placement"] = 1;
+  EXPECT_NO_THROW(mesh->checkRestartWallPlacement(restart));
+}
+
+#if BOUT_HAS_PETSC
+/// The local PETSc rows are the evolving cells in x order, then the inner
+/// and the outer wall cells, wherever the walls are in x
+TEST_F(WallPlacementTest, PetscCellMapping) {
+  Field3D cell_number{mesh};
+  mesh->get(cell_number, "cell_number", -1.0, false);
+  const Field3D no_cells{-1.0, mesh};
+  const PetscCellMapping mapping(cell_number, no_cells, no_cells, 10);
+  EXPECT_EQ(mapping.localSize(), 10);
+
+  std::vector<std::tuple<int, int, int>> interior;
+  mapping.mapOwnedInteriorCells([&](PetscInt row, const Ind3D& i, int stored) {
+    EXPECT_EQ(row, static_cast<PetscInt>(interior.size()));
+    interior.emplace_back(i.x(), i.y(), stored);
+  });
+  const std::vector<std::tuple<int, int, int>> expected_interior{
+      {1, 1, 0}, {1, 2, 1}, {3, 1, 2}, {3, 2, 3}, {5, 1, 4}, {5, 2, 5}};
+  EXPECT_EQ(interior, expected_interior);
+
+  std::vector<std::pair<int, int>> field;
+  mapping.mapLocalField([&](PetscInt row, const Ind3D& i) {
+    EXPECT_EQ(row, static_cast<PetscInt>(field.size()));
+    field.emplace_back(i.x(), i.y());
+  });
+  const std::vector<std::pair<int, int>> expected_field{
+      {1, 1}, {1, 2}, {3, 1}, {3, 2}, {5, 1}, {5, 2}, {2, 1}, {2, 2}, {4, 1}, {4, 2}};
+  EXPECT_EQ(field, expected_field);
+
+  const std::vector<int> expected_stored{0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+  EXPECT_EQ(mapping.localStoredIndices(), expected_stored);
+}
+#endif
+
 #if BOUT_HAS_PETSC
 TEST_F(WallLayoutTest, JacobianColouringThrows) {
   // The colouring pattern is a structured index-space stencil

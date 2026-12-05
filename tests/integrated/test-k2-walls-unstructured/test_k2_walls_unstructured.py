@@ -5,7 +5,7 @@
 #   (so zoidberg writes the K2 matrices), 8 planes, open field lines
 #   (walls_y=True) in a field with a small constant B_R: the inner wall (12
 #   nodes, smallest R), 12 evolving nodes, the outer wall (12 nodes,
-#   largest R). Field lines end on the y walls and on the side walls, and
+#   largest R), in this order along x (zoidberg wall_placement = "ends"). Field lines end on the y walls and on the side walls, and
 #   the K2 legs of the evolving nodes interpolate between evolving and wall
 #   nodes;
 # * kappa and T: smooth functions of R, Z and y (T with other values on the
@@ -76,6 +76,7 @@ def make_grid():
         walls_y=True,
         dirichlet_walls=True,
         wall_layout=1,
+        wall_placement="ends",
     )
     with Dataset(GRID) as f:
         assert int(f["wall_layout"][...]) == 1

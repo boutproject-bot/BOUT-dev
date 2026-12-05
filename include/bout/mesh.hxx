@@ -268,6 +268,20 @@ public:
   /// Returns 0 on other meshes, which have no wall nodes inside the x range.
   int wallLayout();
 
+  /// Placement of the Dirichlet wall nodes of an unstructured mesh along x:
+  /// the grid integer `wall_placement`, 0 (walls at the two x ends, or no
+  /// node moved; also if the grid has no `wall_placement`) or 1 (walls spread
+  /// along x by zoidberg). The two differ only in the x positions of the
+  /// nodes, so x-indexed restart files of one do not fit the other (see
+  /// checkRestartWallPlacement). Throws on other values. Returns 0 on other
+  /// meshes.
+  int wallPlacement();
+
+  /// Refuses a restart file (\p restart: its contents) whose
+  /// `wall_placement` differs from wallPlacement() (absent = 0): its fields
+  /// would be read in another x order of the nodes
+  void checkRestartWallPlacement(const Options& restart);
+
   /// Create the regions of the Dirichlet wall nodes of an unstructured
   /// mesh: RGN_WALL_NODES (`wall_node` > 0), RGN_EVOLVING (RGN_NOBNDRY
   /// without the wall nodes) and the boundary regions "wall_in" (location
@@ -827,6 +841,9 @@ protected:
 
   /// Cached result of wallLayout() (set once a source exists)
   std::optional<int> wall_layout;
+
+  /// Cached result of wallPlacement() (set once a source exists)
+  std::optional<int> wall_placement;
 
   /// Coordinate systems at different CELL_LOCs
   std::map<CELL_LOC, std::shared_ptr<Coordinates>> coords_map;

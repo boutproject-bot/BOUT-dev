@@ -2,8 +2,9 @@
 # the only layout of unstructured grids): one right-hand-side evaluation.
 #
 # * grid: a zoidberg slab, 9 x 8 nodes per plane, 8 planes, Dirichlet walls
-#   at the smallest and largest R (8 nodes each) inside the x range,
-#   MXG = 1. The field has a small constant B_R, so some evolving nodes and
+#   at the smallest and largest R (8 nodes each) inside the x range, spread
+#   along x among the evolving nodes (zoidberg's default, wall_placement =
+#   1), MXG = 1. The field has a small constant B_R, so some evolving nodes and
 #   some wall nodes have field lines that leave through the walls (parallel
 #   boundary points for the evolving nodes; wall nodes are never parallel
 #   boundary points);
@@ -26,17 +27,22 @@
 #    solver: the right-hand side is not zero there), and their parallel
 #    slices are their own values (T_yup = T_ydown = T exactly), on 1 and
 #    2 ranks;
-# 4. bndry_wall_out (the outer wall region by name) is accepted on 2 ranks
-#    and gives the same result; bndry_wall_in is a recognised option on a
-#    grid without wall nodes (no rank has the region);
+# 4. the same mesh with the walls at the x ends (zoidberg wall_placement =
+#    "ends", as in older grids; only the x positions of the nodes differ):
+#    on 2 ranks, checks 1 to 3 against the reference, matched by
+#    cell_number. On this grid rank 0 holds no outer wall node; there
+#    bndry_wall_out (the outer wall region by name) is accepted and gives
+#    the same result as bndry_xout. bndry_wall_in is a recognised option on
+#    a grid without wall nodes (no rank has the region);
 # 5. with solver:mms = true the MMS source does not evolve the wall nodes
 #    (ddt == 0 there) and their MMS error E_T is 0 (not counted);
 # 6. the test is not trivial: parallel and perpendicular parts are nonzero,
 #    there are parallel boundary points, and wall nodes whose field lines
 #    leave the domain (forward/backward R beyond the walls);
-# 7. ranks that hold only wall nodes (a 4 x 8 slab: 8 inner wall, 16
-#    evolving and 8 outer wall nodes per plane, NXPE = 4, so ranks 0 and
-#    3 have no evolving cells and no PETSc leg rows): the run succeeds, and
+# 7. ranks that hold only wall nodes (a 4 x 8 slab with the walls at the
+#    x ends, wall_placement = "ends": 8 inner wall, 16 evolving and 8 outer
+#    wall nodes per plane, NXPE = 4, so ranks 0 and 3 have no evolving
+#    cells and no PETSc leg rows): the run succeeds, and
 #    the time derivative, the parallel part (precomputed PETSc interpolation)
 #    and the perpendicular part (PETSc operator) on the evolving cells and T
 #    on all cells are those on 1 rank (REL_TOL); ddt == 0 and identity slices
@@ -54,6 +60,11 @@
 #    the BOUT.log.N of all ranks (rank 0 can be killed by another rank's
 #    MPI_Abort before it writes the error to stdout); "Domain split" must be
 #    in none of them.
+# 10. Restart files are x-indexed, so a restart file written on the grid of
+#    check 1 (wall_placement = 1) is refused on the grid of check 4
+#    (wall_placement = 0) and the reverse, with the error "The restart file
+#    has wall_placement = ..., the grid wall_placement = ..."; on the grid
+#    that wrote it, the restart runs and T is that of the first run.
 #
 # Negative control: another outer wall value (bndry_xout) on 2 ranks must
 # fail checks 1 and 2.
@@ -79,7 +90,9 @@ MMS_OPTIONS = (
 )
 NY = 8
 GRID = "grid_layout1.fci.nc"
+GRID_ENDS = "grid_layout1_ends.fci.nc"  # same mesh, walls at the x ends
 REFUSAL = "unstructured grids must have wall_layout = 1"
+RESTART_REFUSAL = "The restart file has wall_placement = {}, the grid wall_placement = {}"
 
 
 class TiltedSlab(Slab):
@@ -94,37 +107,41 @@ class TiltedSlab(Slab):
 
 
 def make_grids():
-    pol = UnstructuredPoloidalGrid.slab(
-        9,
-        8,
-        1.0,
-        1.0,
-        R0=1.5,
-        jitter=0.2,
-        jitter_dirs="z",
-        periodic_R=False,
-        periodic_Z=True,
-        seed=3,
-        r_on_walls=True,
-    )
-    make_unstructured_grid(
-        GRID,
-        pol,
-        TiltedSlab(),
-        ny=NY,
-        Ly=2 * np.pi,
-        dirichlet_walls=True,
-        wall_layout=1,
-        k2=False,
-    )
-    with Dataset(GRID) as f:
-        assert int(f["wall_layout"][...]) == 1
-        assert int(f["MXG"][...]) == 1
+    for name, placement in ((GRID, "spread"), (GRID_ENDS, "ends")):
+        pol = UnstructuredPoloidalGrid.slab(
+            9,
+            8,
+            1.0,
+            1.0,
+            R0=1.5,
+            jitter=0.2,
+            jitter_dirs="z",
+            periodic_R=False,
+            periodic_Z=True,
+            seed=3,
+            r_on_walls=True,
+        )
+        make_unstructured_grid(
+            name,
+            pol,
+            TiltedSlab(),
+            ny=NY,
+            Ly=2 * np.pi,
+            dirichlet_walls=True,
+            wall_layout=1,
+            wall_placement=placement,
+            k2=False,
+        )
+        with Dataset(name) as f:
+            assert int(f["wall_layout"][...]) == 1
+            assert int(f["MXG"][...]) == 1
+            assert int(f["wall_placement"][...]) == (placement == "spread")
 
 
 def wall_rank_grid():
-    """Layout-1 grid whose first and last quarter of the nodes are wall nodes:
-    with NXPE = 4, ranks 0 and 3 hold only wall nodes"""
+    """Layout-1 grid whose first and last quarter of the nodes are wall nodes
+    (walls at the x ends): with NXPE = 4, ranks 0 and 3 hold only wall
+    nodes"""
     pol = UnstructuredPoloidalGrid.slab(
         4,
         8,
@@ -147,6 +164,7 @@ def wall_rank_grid():
         Ly=2 * np.pi,
         dirichlet_walls=True,
         wall_layout=1,
+        wall_placement="ends",
         k2=False,
     )
     return name
@@ -200,6 +218,35 @@ def check_wall_ranks():
     return failures
 
 
+def check_restarts():
+    """Check 10: restart files of the other wall placement are refused.
+    Returns the failed checks"""
+    failures = []
+    for source, target, placements in (
+        (GRID, GRID_ENDS, (1, 0)),
+        (GRID_ENDS, GRID, (0, 1)),
+    ):
+        path = f"data_restart_{source.split('.')[0]}"
+        status, out = run(path, source, 1)
+        assert status == 0, out
+        first = load(path, source)
+        message = RESTART_REFUSAL.format(*placements)
+        status, out = run(path, target, 1, "restart=true")
+        refused = status != 0 and message in out
+        status, out = run(path, source, 1, "restart=true")
+        same = status == 0 and np.array_equal(
+            load(path, source)["T"], first["T"], equal_nan=True
+        )
+        for text, ok in (
+            (f"restart from {source} on {target}: stops with '{message}'", refused),
+            (f"restart from {source} on {source}: runs, same T", same),
+        ):
+            print(f"{text}\t... {'PASS' if ok else 'FAIL'}")
+            if not ok:
+                failures.append(text)
+    return failures
+
+
 def nowall_grid():
     """Layout-1 grid without Dirichlet walls (wall_node = 0 everywhere): no
     rank has wall regions"""
@@ -246,8 +293,9 @@ def layout0_grid():
     grid written by zoidberg without its x padding cells, wall_layout and
     wall_node, with MXG = 8 (the wall nodes of a wall fill the x guard
     cells), the x indices of the field-line targets shifted by -1 and
-    ixseps = nx + 1. This is the file older zoidberg versions write (all
-    variables equal, checked for the 9 x 8 slab)"""
+    ixseps = nx + 1, built with the walls at the x ends. This is the file
+    older zoidberg versions write (all variables equal, checked for the
+    9 x 8 slab)"""
     pol = UnstructuredPoloidalGrid.slab(
         5,
         8,
@@ -270,6 +318,7 @@ def layout0_grid():
         Ly=2 * np.pi,
         dirichlet_walls=True,
         wall_layout=1,
+        wall_placement="ends",
         k2=False,
     )
     name = "grid_layout0_old.fci.nc"
@@ -278,7 +327,7 @@ def layout0_grid():
         for key, dim in a.dimensions.items():
             b.createDimension(key, nx if key == "x" else dim.size)
         for key, var in a.variables.items():
-            if key in ("wall_layout", "wall_node"):
+            if key in ("wall_layout", "wall_node", "wall_placement"):
                 continue
             data = var[...]
             if "x" in var.dimensions:
@@ -407,19 +456,30 @@ def test_wall_layout_unstructured():
     failures += [f"1 rank: {f}" for f in checks(ref, ref, "1 rank")]
     failures += [f"2 ranks: {f}" for f in checks(data[2], ref, "2 ranks")]
 
+    # Check 4: the same mesh with the walls at the x ends, on 2 ranks
+    status, out = run("data_ends_np2", GRID_ENDS, 2)
+    assert status == 0, out
+    ends = load("data_ends_np2", GRID_ENDS)
+    failures += [
+        f"walls at the x ends: {f}"
+        for f in checks(ends, ref, "walls at the x ends (same mesh), 2 ranks")
+    ]
     # The wall regions by name: bndry_wall_out (same value as bndry_xout) is a
     # recognised option also on the rank without outer wall nodes
-    grid = GRID
+    with Dataset(GRID_ENDS) as f:
+        kind = np.asarray(f["wall_node"][...]).round().astype(int)[1:-1, 0, 0]
+    no_outer = [r for r, b in enumerate(kind.reshape(2, -1)) if not np.any(b == 2)]
     status, out = run(
-        "data_wall_out", grid, 2, f"'T:bndry_wall_out=dirichlet_node({XOUT_VALUE})'"
+        "data_wall_out", GRID_ENDS, 2, f"'T:bndry_wall_out=dirichlet_node({XOUT_VALUE})'"
     )
-    ok = status == 0
+    ok = status == 0 and no_outer == [0]
     if ok:
-        d = load("data_wall_out", grid)
-        ok = np.array_equal(d["T"], data[2]["T"], equal_nan=True) and np.array_equal(
-            d["ddt_T"], data[2]["ddt_T"], equal_nan=True
+        d = load("data_wall_out", GRID_ENDS)
+        ok = np.array_equal(d["T"], ends["T"], equal_nan=True) and np.array_equal(
+            d["ddt_T"], ends["ddt_T"], equal_nan=True
         )
-    print(f"bndry_wall_out on 2 ranks: runs, same T and ddt\t... {'PASS' if ok else 'FAIL'}")
+    print(f"bndry_wall_out on 2 ranks (ranks {no_outer} without outer wall nodes): "
+          f"runs, same T and ddt\t... {'PASS' if ok else 'FAIL'}")
     if not ok:
         failures.append("bndry_wall_out")
     # A recognised option also if no rank has wall nodes (layout 1)
@@ -433,11 +493,11 @@ def test_wall_layout_unstructured():
 
     # MMS sources and errors (solver:mms): the wall nodes still do not evolve,
     # and their error is not counted
-    status, out = run("data_mms", grid, 1, MMS_OPTIONS)
+    status, out = run("data_mms", GRID, 1, MMS_OPTIONS)
     assert status == 0, out
-    d = load("data_mms", grid)
+    d = load("data_mms", GRID)
     err = collect("E_T", path="data_mms", xguards=True, yguards=False, info=False)[-1]
-    with Dataset(grid) as f:
+    with Dataset(GRID) as f:
         wall = np.asarray(f["wall_node"][...]) > 0
     results = [
         ("ddt == 0 at the wall cells", np.all(d["ddt_T"][d["wall"]] == 0.0)),
@@ -451,6 +511,7 @@ def test_wall_layout_unstructured():
             failures.append(f"MMS: {text}")
 
     failures += check_wall_ranks()
+    failures += check_restarts()
 
     # Check 8: unstructured grids without wall_layout = 1 are refused
     for kind, found in (

@@ -263,12 +263,14 @@ In brief:
   nodes in the x guard cells), are refused when the mesh is loaded;
   regenerate them with the current zoidberg.
 - Perpendicular Dirichlet walls: grids generated with
-  ``dirichlet_walls=True`` keep the wall nodes in ``xstart..xend``
-  (inner walls, evolving nodes, outer walls), so ``NXPE`` only has to
-  divide the number of nodes. The walls can have any shape, for example
-  flux surfaces or the boundary of a gmsh mesh. The grid variable
-  ``wall_node`` marks them (0 evolving node, 1 inner wall, 2 outer wall;
-  the same at every z). They form the boundary regions ``wall_in`` and
+  ``dirichlet_walls=True`` keep the wall nodes in ``xstart..xend``, at any
+  x (zoidberg spreads them evenly along x between the evolving nodes, so
+  that every processor holds about the same number of evolving and of
+  wall nodes), so ``NXPE`` only has to divide the number of nodes. The
+  walls can have any shape, for example flux surfaces or the boundary of
+  a gmsh mesh. The grid variable ``wall_node`` marks them (0 evolving
+  node, 1 inner wall, 2 outer wall; the same at every z). They form the
+  boundary regions ``wall_in`` and
   ``wall_out`` (locations ``xin`` and ``xout``, so ``bndry_xin`` and
   ``bndry_xout``, or ``bndry_wall_in`` and ``bndry_wall_out``, set them)
   and the region ``RGN_WALL_NODES``; ``RGN_EVOLVING`` is ``RGN_NOBNDRY``
@@ -289,7 +291,20 @@ In brief:
   treats them as the inner and outer x boundary cells, so its evolving
   cells are those of ``RGN_EVOLVING``; a processor may hold only wall
   nodes (then it has no evolving cells). Norms and sums over the evolving
-  cells should use ``RGN_EVOLVING`` rather than ``RGN_NOBNDRY``.
+  cells should use ``RGN_EVOLVING`` rather than ``RGN_NOBNDRY``, and
+  post-processing should select the wall nodes by ``wall_node``, not by
+  their x index.
+- The grid integer ``wall_placement`` records where the wall nodes are
+  along x: 1 if zoidberg spread them, 0 if they are at the two x ends or
+  no node was moved (grids without walls); grids written before it existed
+  have none, which counts as 0. Both describe the same mesh, with the
+  nodes at other x indices. Dump and restart files are indexed by x, so a
+  restart file from a run on a grid with the other placement would be read
+  with its values at the wrong nodes: BOUT++ writes ``wall_placement`` to
+  the dump and restart files and refuses to restart from a file whose
+  ``wall_placement`` differs from the grid's (absent counts as 0 on both
+  sides). Restart with the grid the restart file was written with; a
+  regenerated grid of the same mesh may have the other placement.
 
 Because x and z are index coordinates, input expressions should use the
 grid geometry instead (an expression in x or z for a field stops with an

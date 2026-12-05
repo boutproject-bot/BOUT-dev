@@ -3454,6 +3454,10 @@ void BoutMesh::outputVars(Options& output_options) {
   output_options["jyseps2_1"].force(jyseps2_1, "BoutMesh");
   output_options["jyseps2_2"].force(jyseps2_2, "BoutMesh");
   output_options["ny_inner"].force(ny_inner, "BoutMesh");
+  if (isUnstructured()) {
+    // Checked when restarting (Mesh::checkRestartWallPlacement)
+    output_options["wall_placement"].force(wallPlacement(), "BoutMesh");
+  }
 
   getCoordinates()->outputVars(output_options);
 

@@ -395,6 +395,38 @@ int Mesh::wallLayout() {
   return *wall_layout;
 }
 
+int Mesh::wallPlacement() {
+  if (!wall_placement.has_value()) {
+    if (source == nullptr) {
+      return 0;
+    }
+    int placement{0};
+    if (isUnstructured() and sourceHasVar("wall_placement")) {
+      get(placement, "wall_placement", 0);
+    }
+    if (placement != 0 and placement != 1) {
+      throw BoutException("unstructured grids must have wall_placement = 0 or 1 (or "
+                          "none); found wall_placement = {:d}",
+                          placement);
+    }
+    wall_placement = placement;
+  }
+  return *wall_placement;
+}
+
+void Mesh::checkRestartWallPlacement(const Options& restart) {
+  const int placement =
+      restart.isSet("wall_placement") ? restart["wall_placement"].as<int>() : 0;
+  if (placement != wallPlacement()) {
+    throw BoutException(
+        "The restart file has wall_placement = {:d}, the grid wall_placement = {:d} "
+        "(0 if absent): the nodes of the grid are at other x positions than in the "
+        "run that wrote the restart file, so its fields do not fit the grid. Restart "
+        "with the grid the restart file was written with",
+        placement, wallPlacement());
+  }
+}
+
 void Mesh::createWallBoundaries() {
   if (!isUnstructured()) {
     return;
