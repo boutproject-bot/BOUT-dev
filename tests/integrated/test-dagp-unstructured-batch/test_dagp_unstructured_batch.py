@@ -13,9 +13,12 @@
 #   result for the new data;
 # * the default batch call (single pass over each matrix, own kernel; up to
 #   4 terms at a time) agrees with the PETSc path at round-off: for every
-#   result and flow, max |difference| / max |reference| over the field
-#   <= 1e-12, and both are finite everywhere; also for a second operator
-#   with other matrices. Single calls after it are bitwise unchanged.
+#   result, max |difference| / max |reference| over the field <= 1e-12;
+#   for both flows of a term, max |difference| / S <= 1e-12 with the flux
+#   scale S = max(max |flowR|, max |flowZ|) of the reference (all cells and
+#   ranks; the flowZ of the R-only field f4 nearly cancels); both are
+#   finite everywhere; also for a second operator with other matrices.
+#   Single calls after it are bitwise unchanged.
 #
 # Run on 1, 2 and 3 ranks (NXPE: the face gradients need ghost cells).
 

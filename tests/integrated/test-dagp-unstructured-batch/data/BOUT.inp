@@ -4,6 +4,7 @@ f0 = sin(6.283185307179586 * gridvar:R) * cos(6.283185307179586 * gridvar:Z)
 f1 = gridvar:R^2 + 0.5 * sin(9.42477796076938 * gridvar:Z)
 f2 = cos(3.141592653589793 * gridvar:R * gridvar:Z) + 0.1 * y
 f3 = sin(3.141592653589793 * (gridvar:R + 2 * gridvar:Z))
+f4 = 1 + 0.3 * cos(6.283185307179586 * gridvar:R)
 a = 1 + 0.3 * cos(6.283185307179586 * gridvar:R)
 
 [input:grid_variables]

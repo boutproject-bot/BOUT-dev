@@ -16,6 +16,7 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -37,9 +38,10 @@ int bitwiseDifferences(const Field3D& x, const Field3D& y) {
   return count;
 }
 
-/// max |x - y| / max |y| over all cells and ranks (max |x - y| if y is
-/// zero); counts the cells where x or y is not finite
-BoutReal relativeDifference(const Field3D& x, const Field3D& y, int& not_finite) {
+/// max |x - y| and max |y| over all cells and ranks; counts the cells where
+/// x or y is not finite
+std::array<BoutReal, 2> maxDifference(const Field3D& x, const Field3D& y,
+                                      int& not_finite) {
   BoutReal local[2] = {0.0, 0.0};
   const auto* region = x.getMesh()->isUnstructured() ? "RGN_ALL" : "RGN_NOBNDRY";
   BOUT_FOR_SERIAL(i, x.getRegion(region)) {
@@ -50,9 +52,21 @@ BoutReal relativeDifference(const Field3D& x, const Field3D& y, int& not_finite)
     local[0] = std::max(local[0], std::abs(x[i] - y[i]));
     local[1] = std::max(local[1], std::abs(y[i]));
   }
-  BoutReal global[2];
-  MPI_Allreduce(local, global, 2, MPI_DOUBLE, MPI_MAX, BoutComm::get());
-  return global[1] > 0 ? global[0] / global[1] : global[0];
+  std::array<BoutReal, 2> global{};
+  MPI_Allreduce(local, global.data(), 2, MPI_DOUBLE, MPI_MAX, BoutComm::get());
+  return global;
+}
+
+/// difference / scale (difference if scale is zero)
+BoutReal scaled(BoutReal difference, BoutReal scale) {
+  return scale > 0 ? difference / scale : difference;
+}
+
+/// max |x - y| / max |y| over all cells and ranks (max |x - y| if y is
+/// zero); counts the cells where x or y is not finite
+BoutReal relativeDifference(const Field3D& x, const Field3D& y, int& not_finite) {
+  const auto difference = maxDifference(x, y, not_finite);
+  return scaled(difference[0], difference[1]);
 }
 } // namespace
 
@@ -66,9 +80,10 @@ int main(int argc, char** argv) {
     Field3D f1 = factory->create3D("f1", Options::getRoot(), mesh);
     Field3D f2 = factory->create3D("f2", Options::getRoot(), mesh);
     Field3D f3 = factory->create3D("f3", Options::getRoot(), mesh);
+    Field3D f4 = factory->create3D("f4", Options::getRoot(), mesh);
     Field3D a = factory->create3D("a", Options::getRoot(), mesh);
-    mesh->communicate(f0, f1, f2, f3, a);
-    const std::vector<const Field3D*> fs{&f0, &f1, &f2, &f3};
+    mesh->communicate(f0, f1, f2, f3, f4, a);
+    const std::vector<const Field3D*> fs{&f0, &f1, &f2, &f3, &f4};
 
     // dagp: the default operator (single-pass batch call on unstructured
     // meshes); reference: the batch call through the PETSc calls of
@@ -85,7 +100,8 @@ int main(int argc, char** argv) {
 
     // Which f each term uses: 1 to 5 terms, repeated and distinct f, the
     // anomalous-diffusion pattern (3 x N, 1 x T) and interleaved repeats;
-    // 4 distinct f, and 9 terms (the single-pass call takes 4 at a time)
+    // 4 distinct f, and 9 terms (the single-pass call takes 4 at a time);
+    // f4 depends on R only (its flowZ nearly cancels)
     const std::vector<std::vector<int>> cases{{0},
                                               {0, 0},
                                               {0, 1},
@@ -94,7 +110,10 @@ int main(int argc, char** argv) {
                                               {0, 1, 2, 0, 1},
                                               {2, 2, 2, 2, 2},
                                               {0, 1, 2, 3},
-                                              {3, 2, 1, 0, 3, 2, 1, 0, 1}};
+                                              {3, 2, 1, 0, 3, 2, 1, 0, 1},
+                                              {4},
+                                              {0, 1, 2, 4},
+                                              {4, 2, 1, 0, 4, 2, 1, 0, 1}};
 
     int differences = 0;
     BoutReal max_result = 0.0;
@@ -120,9 +139,12 @@ int main(int argc, char** argv) {
         max_relative =
             std::max(max_relative, relativeDifference(result[k], batch[k], not_finite));
         if (flow_x != nullptr) {
-          max_relative = std::max({max_relative,
-                                   relativeDifference(x[k], (*flow_x)[k], not_finite),
-                                   relativeDifference(z[k], (*flow_z)[k], not_finite)});
+          // Both flows of a term by the flux scale of the term
+          const auto dx = maxDifference(x[k], (*flow_x)[k], not_finite);
+          const auto dz = maxDifference(z[k], (*flow_z)[k], not_finite);
+          const BoutReal scale = std::max(dx[1], dz[1]);
+          max_relative =
+              std::max({max_relative, scaled(dx[0], scale), scaled(dz[0], scale)});
         }
       }
     };
