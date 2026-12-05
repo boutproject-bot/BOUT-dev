@@ -216,7 +216,8 @@ public:
 
   /// One term Div(a Grad_perp(f)) of a batch call. a is held by value (a
   /// copy shares the data), so it may be built from a temporary; f points to
-  /// a field of the caller that outlives the call
+  /// a field of the caller that outlives the call. The data of f must not
+  /// change between building the term and the call: the call reads f then
   struct Term {
     Field3D a;
     const Field3D* f;

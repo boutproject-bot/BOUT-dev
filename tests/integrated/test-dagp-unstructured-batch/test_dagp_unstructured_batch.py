@@ -5,7 +5,10 @@
 # * the result and the flows of every term are bitwise those of a single
 #   operator() call, for 1 to 5 terms with repeated and distinct f, with and
 #   without flows, with and without upwinding; the coefficients are
-#   temporaries held by the terms;
+#   temporaries held by the terms; also an empty term list, a and f the
+#   same object, one a for several terms, and flow vectors that hold other
+#   fields before the call;
+# * passing one flow vector only throws;
 # * the same f object with other data in a second batch call gives the
 #   result for the new data.
 #
@@ -35,9 +38,11 @@ def test_dagp_unstructured_batch():
         differences = int(get("differences"))
         follows = int(get("follows_data"))
         max_result = float(get("max_result"))
+        max_flow = float(get("max_flow"))
+        flow_error = int(get("flow_error"))
         print(
             f"{nproc} ranks: {differences} differences, follows data {follows}, "
-            f"max |result| {max_result:.3e}"
+            f"max |result| {max_result:.3e}, max |flow| {max_flow:.3e}"
         )
         if differences != 0:
             failures.append(f"{nproc} ranks: batch differs from single calls")
@@ -45,4 +50,8 @@ def test_dagp_unstructured_batch():
             failures.append(f"{nproc} ranks: result does not follow the data of f")
         if not max_result > 0:
             failures.append(f"{nproc} ranks: results are zero")
+        if not max_flow > 0:
+            failures.append(f"{nproc} ranks: flows are zero")
+        if flow_error != 1:
+            failures.append(f"{nproc} ranks: one flow vector only did not throw")
     assert not failures, failures

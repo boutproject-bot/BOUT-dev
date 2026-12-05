@@ -101,8 +101,12 @@ TEST_F(FVOpsTest, Div_a_Grad_perp_FCI_batch) {
     }
   }
 
-  std::vector<Field3D> flow_x;
+  std::vector<Field3D> flow_x(2);
+  std::vector<Field3D> flow_z(2);
+  EXPECT_TRUE(op->apply({}, &flow_x, &flow_z, false).empty());
+  EXPECT_TRUE(flow_x.empty() and flow_z.empty());
   EXPECT_THROW(op->apply({{f0, &f1}}, &flow_x, nullptr, false), BoutException);
+  EXPECT_THROW(op->apply({{f0, nullptr}}, nullptr, nullptr, false), BoutException);
 }
 
 namespace {

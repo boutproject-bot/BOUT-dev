@@ -693,17 +693,30 @@ template Field3D Div_par_fvv_heating<WENO3>(const Field3D& f_in, const Field3D& 
 template Field3D Div_a_Grad_perp_limit<WENO3>(const Field3D& a, const Field3D& g,
                                               const Field3D& f);
 
-std::vector<Field3D> Div_a_Grad_perp_FCI::apply(const std::vector<Term>& terms,
-                                                std::vector<Field3D>* flow_x,
-                                                std::vector<Field3D>* flow_z,
-                                                bool upwinding) const {
+namespace {
+/// Argument checks of Div_a_Grad_perp_FCI::apply; one fresh flow field per term
+void prepareBatch(const std::vector<Div_a_Grad_perp_FCI::Term>& terms,
+                  std::vector<Field3D>* flow_x, std::vector<Field3D>* flow_z) {
   if ((flow_x == nullptr) != (flow_z == nullptr)) {
     throw BoutException("Div_a_Grad_perp_FCI::apply: pass both flow vectors or none");
+  }
+  for (const auto& term : terms) {
+    if (term.f == nullptr) {
+      throw BoutException("Div_a_Grad_perp_FCI::apply: term without f");
+    }
   }
   if (flow_x != nullptr) {
     flow_x->assign(terms.size(), Field3D{});
     flow_z->assign(terms.size(), Field3D{});
   }
+}
+} // namespace
+
+std::vector<Field3D> Div_a_Grad_perp_FCI::apply(const std::vector<Term>& terms,
+                                                std::vector<Field3D>* flow_x,
+                                                std::vector<Field3D>* flow_z,
+                                                bool upwinding) const {
+  prepareBatch(terms, flow_x, flow_z);
   std::vector<Field3D> result;
   result.reserve(terms.size());
   for (std::size_t i = 0; i < terms.size(); ++i) {
@@ -1128,14 +1141,8 @@ Field3D Div_a_Grad_perp_FCI_unstructured::operator()(const Field3D& a, const Fie
 std::vector<Field3D> Div_a_Grad_perp_FCI_unstructured::apply(
     const std::vector<Term>& terms, std::vector<Field3D>* flow_x,
     std::vector<Field3D>* flow_z, bool upwinding) const {
-  if ((flow_x == nullptr) != (flow_z == nullptr)) {
-    throw BoutException("Div_a_Grad_perp_FCI::apply: pass both flow vectors or none");
-  }
+  prepareBatch(terms, flow_x, flow_z);
   const std::size_t n = terms.size();
-  if (flow_x != nullptr) {
-    flow_x->assign(n, Field3D{});
-    flow_z->assign(n, Field3D{});
-  }
   // One gradient per distinct f, then the terms that share it, with the same
   // PETSc calls as operator() (bitwise the same results)
   std::vector<Field3D> result(n);

@@ -3,6 +3,7 @@
 
 #include "bout/bout.hxx"
 #include "bout/boutcomm.hxx"
+#include "bout/boutexception.hxx"
 #include "bout/field3d.hxx"
 #include "bout/field_factory.hxx"
 #include "bout/fv_ops.hxx"
@@ -11,8 +12,11 @@
 #include "bout/options_io.hxx"
 #include "bout/output.hxx"
 
+#include <fmt/format.h>
+
 #include <algorithm>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace {
@@ -56,48 +60,71 @@ int main(int argc, char** argv) {
 
     int differences = 0;
     BoutReal max_result = 0.0;
-    for (const auto& which_f : cases) {
-      for (const bool flows : {false, true}) {
-        for (const bool upwinding : {false, true}) {
+    BoutReal max_flow = 0.0;
+    // Batch call against single calls made after it; the flow vectors start
+    // with other contents (the call replaces them)
+    const auto check = [&](const std::vector<FV::Div_a_Grad_perp_FCI::Term>& terms,
+                           bool flows, bool upwinding, const std::string& name) {
+      std::vector<Field3D> flow_x(7, f2);
+      std::vector<Field3D> flow_z(1, f2);
+      const auto batch = dagp->apply(terms, flows ? &flow_x : nullptr,
+                                     flows ? &flow_z : nullptr, upwinding);
+      int case_differences = 0;
+      if (batch.size() != terms.size()
+          or (flows
+              and (flow_x.size() != terms.size() or flow_z.size() != terms.size()))) {
+        case_differences += 1;
+      } else {
+        for (std::size_t k = 0; k < terms.size(); ++k) {
+          if (flows) {
+            Field3D single_x;
+            Field3D single_z;
+            const Field3D single =
+                (*dagp)(terms[k].a, *terms[k].f, single_x, single_z, upwinding);
+            case_differences += bitwiseDifferences(batch[k], single)
+                                + bitwiseDifferences(flow_x[k], single_x)
+                                + bitwiseDifferences(flow_z[k], single_z);
+            max_flow = std::max(
+                {max_flow, max(abs(flow_x[k]), true), max(abs(flow_z[k]), true)});
+          } else {
+            case_differences +=
+                bitwiseDifferences(batch[k], (*dagp)(terms[k].a, *terms[k].f, upwinding));
+          }
+          max_result = std::max(max_result, max(abs(batch[k]), true));
+        }
+      }
+      if (case_differences != 0) {
+        output.write("{} flows {} upwinding {}: {} differences on rank {}\n", name, flows,
+                     upwinding, case_differences, BoutComm::rank());
+      }
+      differences += case_differences;
+    };
+
+    Field3D shared_a = coefficient(1);
+    for (const bool flows : {false, true}) {
+      for (const bool upwinding : {false, true}) {
+        for (const auto& which_f : cases) {
           std::vector<FV::Div_a_Grad_perp_FCI::Term> terms;
           for (std::size_t k = 0; k < which_f.size(); ++k) {
             terms.push_back({coefficient(static_cast<int>(k)), fs[which_f[k]]});
           }
-          std::vector<Field3D> flow_x;
-          std::vector<Field3D> flow_z;
-          const auto batch = dagp->apply(terms, flows ? &flow_x : nullptr,
-                                         flows ? &flow_z : nullptr, upwinding);
-          int case_differences = 0;
-          if (batch.size() != which_f.size()
-              or (flows and (flow_x.size() != which_f.size()
-                             or flow_z.size() != which_f.size()))) {
-            case_differences += 1;
-          } else {
-            for (std::size_t k = 0; k < which_f.size(); ++k) {
-              const Field3D a_k = coefficient(static_cast<int>(k));
-              const Field3D& f_k = *fs[which_f[k]];
-              if (flows) {
-                Field3D single_x;
-                Field3D single_z;
-                const Field3D single = (*dagp)(a_k, f_k, single_x, single_z, upwinding);
-                case_differences += bitwiseDifferences(batch[k], single)
-                                    + bitwiseDifferences(flow_x[k], single_x)
-                                    + bitwiseDifferences(flow_z[k], single_z);
-              } else {
-                case_differences +=
-                    bitwiseDifferences(batch[k], (*dagp)(a_k, f_k, upwinding));
-              }
-              max_result = std::max(max_result, max(abs(batch[k]), true));
-            }
-          }
-          if (case_differences != 0) {
-            output.write("case {} flows {} upwinding {}: {} differences on rank {}\n",
-                         which_f.size(), flows, upwinding, case_differences,
-                         BoutComm::rank());
-          }
-          differences += case_differences;
+          check(terms, flows, upwinding, fmt::format("case {}", which_f.size()));
         }
+        check({}, flows, upwinding, "empty");
+        // a and f the same object; one a for several terms; the a of one term
+        // is the f of another
+        check({{f0, &f0}, {shared_a, &f1}, {shared_a, &f0}, {f1, &f2}}, flows, upwinding,
+              "shared fields");
       }
+    }
+
+    // One flow vector only
+    int flow_error = 0;
+    try {
+      std::vector<Field3D> flow_x;
+      dagp->apply({{a, &f0}}, &flow_x, nullptr, false);
+    } catch (const BoutException&) {
+      flow_error = 1;
     }
 
     // The same f object with other data in a second batch call: the result
@@ -115,11 +142,16 @@ int main(int argc, char** argv) {
 
     MPI_Allreduce(MPI_IN_PLACE, &differences, 1, MPI_INT, MPI_SUM, BoutComm::get());
     MPI_Allreduce(MPI_IN_PLACE, &follows, 1, MPI_INT, MPI_MIN, BoutComm::get());
+    MPI_Allreduce(MPI_IN_PLACE, &flow_error, 1, MPI_INT, MPI_MIN, BoutComm::get());
+    MPI_Allreduce(MPI_IN_PLACE, &max_result, 1, MPI_DOUBLE, MPI_MAX, BoutComm::get());
+    MPI_Allreduce(MPI_IN_PLACE, &max_flow, 1, MPI_DOUBLE, MPI_MAX, BoutComm::get());
 
     Options dump;
     dump["differences"] = differences;
     dump["follows_data"] = follows;
     dump["max_result"] = max_result;
+    dump["max_flow"] = max_flow;
+    dump["flow_error"] = flow_error;
     bout::writeDefaultOutputFile(dump);
   }
 
