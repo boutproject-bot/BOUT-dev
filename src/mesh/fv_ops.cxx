@@ -3,6 +3,7 @@
 
 #include "bout/assert.hxx"
 #include "bout/bout_types.hxx"
+#include "bout/boutcomm.hxx"
 #include "bout/boutexception.hxx"
 #include "bout/build_config.hxx"
 #include "bout/coordinates.hxx"
@@ -15,11 +16,15 @@
 #include "bout/utils.hxx"
 #include <bout/yboundary_regions.hxx>
 #if BOUT_HAS_PETSC
+#include "bout/petsc_interface.hxx"
 #include "bout/petsc_operators.hxx"
+#include <petscmat.h>
+#include <mpi.h>
 #include <petscvec.h>
 #endif
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <map>
 #include <math.h>
@@ -913,6 +918,31 @@ struct Div_a_Grad_perp_FCI_unstructured::Impl {
   /// Div(a Grad_perp(f)) from the face gradient of f in work->grad_face
   Field3D fromGradient(const Field3D& a, const Field3D& f, bool upwinding,
                        Field3D* flow_R, Field3D* flow_Z) const;
+
+  /// Batch calls without upwinding use the own kernel (applySinglePass)
+  bool single_pass{true};
+
+  /// Ghosted input vectors of the own kernel, four values per cell or face
+  /// point (one vector per matrix: its ghosts are the matrix's off-rank
+  /// columns). The matrix arrays themselves are read from PETSc at every
+  /// call; the vectors are made again if a matrix has changed.
+  struct Kernel {
+    /// PETSc object states of grad, value, div, flowR, flowZ when made
+    std::vector<PetscObjectState> states;
+    /// All matrices MPIAIJ, flows with the columns of div; otherwise the
+    /// batch call uses the PETSc path
+    bool usable{false};
+    bout::petsc::UniqueVec grad_in, value_in, div_in;
+    /// Face gradients (four per face point) and matrix output (four per cell)
+    std::vector<PetscScalar> face, out;
+  };
+  mutable std::optional<Kernel> kernel{};
+  /// The kernel for the current matrices (made on first use)
+  const Kernel& currentKernel() const;
+  /// Batch call in one pass over each matrix for up to four terms
+  std::vector<Field3D> applySinglePass(const std::vector<Term>& terms,
+                                       std::vector<Field3D>* flow_x,
+                                       std::vector<Field3D>* flow_z) const;
 };
 
 namespace {
@@ -954,6 +984,142 @@ Field3D unpackCells(const PetscCellVector& vec, const Field3D& prototype) {
   BOUT_DO_PETSC(VecRestoreArrayRead(vec.raw(), &x));
   return result;
 }
+
+// Own kernel of the batch call. Vectors hold four interleaved values per
+// cell or face point (value k of row i at 4 i + k).
+constexpr int interleave = 4;
+
+/// CSR arrays of an MPIAIJ matrix as PETSc stores them: the local block and
+/// the off-rank block, whose columns are the ghosts (garray) of the input
+struct Blocks {
+  PetscInt n_rows{0}, n_cols{0};
+  const PetscInt *local_i{nullptr}, *local_j{nullptr};
+  const PetscInt *offrank_i{nullptr}, *offrank_j{nullptr};
+  const PetscScalar *local_a{nullptr}, *offrank_a{nullptr};
+  const PetscInt* garray{nullptr};
+  PetscInt n_ghosts{0};
+};
+
+Blocks blocksOf(Mat mat) {
+  Blocks b;
+  Mat local{nullptr};
+  Mat offrank{nullptr};
+  BOUT_DO_PETSC(MatMPIAIJGetSeqAIJ(mat, &local, &offrank, &b.garray));
+  BOUT_DO_PETSC(MatGetLocalSize(local, &b.n_rows, &b.n_cols));
+  PetscInt rows{0};
+  BOUT_DO_PETSC(MatGetLocalSize(offrank, &rows, &b.n_ghosts));
+  PetscScalar* a{nullptr};
+  PetscMemType mtype{};
+  BOUT_DO_PETSC(MatSeqAIJGetCSRAndMemType(local, &b.local_i, &b.local_j, &a, &mtype));
+  b.local_a = a;
+  BOUT_DO_PETSC(
+      MatSeqAIJGetCSRAndMemType(offrank, &b.offrank_i, &b.offrank_j, &a, &mtype));
+  b.offrank_a = a;
+  return b;
+}
+
+/// Ghosted vector over the columns of a matrix, four values per column
+bout::petsc::UniqueVec ghostedInput(Mat mat) {
+  const Blocks b = blocksOf(mat);
+  bout::petsc::UniqueVec x{new Vec{nullptr}};
+  BOUT_DO_PETSC(VecCreateGhostBlock(BoutComm::get(), interleave, interleave * b.n_cols,
+                                    PETSC_DECIDE, b.n_ghosts, b.garray, x.get()));
+  return x;
+}
+
+/// Same input layout (columns and ghosts)
+bool sameGhosts(Mat a, Mat b) {
+  const Blocks x = blocksOf(a);
+  const Blocks y = blocksOf(b);
+  return x.n_cols == y.n_cols and x.n_ghosts == y.n_ghosts
+         and std::equal(x.garray, x.garray + x.n_ghosts, y.garray);
+}
+
+/// Y[4 i + k] = sum_j A_ij X[4 j + k] for k < K. Each sum runs over the
+/// local block, then the off-rank block (whose X follow the owned part),
+/// in stored order.
+template <int K>
+void multiply(const Blocks& A, const PetscScalar* X, PetscScalar* Y) {
+  const PetscScalar* X_ghost = X + static_cast<std::ptrdiff_t>(interleave) * A.n_cols;
+  for (PetscInt i = 0; i < A.n_rows; ++i) {
+    std::array<PetscScalar, K> sum{};
+    for (PetscInt j = A.local_i[i]; j < A.local_i[i + 1]; ++j) {
+      const PetscScalar* x = X + static_cast<std::ptrdiff_t>(interleave) * A.local_j[j];
+      for (int k = 0; k < K; ++k) {
+        sum[k] += A.local_a[j] * x[k];
+      }
+    }
+    for (PetscInt j = A.offrank_i[i]; j < A.offrank_i[i + 1]; ++j) {
+      const PetscScalar* x =
+          X_ghost + static_cast<std::ptrdiff_t>(interleave) * A.offrank_j[j];
+      for (int k = 0; k < K; ++k) {
+        sum[k] += A.offrank_a[j] * x[k];
+      }
+    }
+    for (int k = 0; k < K; ++k) {
+      Y[(static_cast<std::ptrdiff_t>(interleave) * i) + k] = sum[k];
+    }
+  }
+}
+
+void multiply(int n_vectors, Mat mat, Vec x, PetscScalar* Y) {
+  const Blocks A = blocksOf(mat);
+  Vec local{nullptr};
+  BOUT_DO_PETSC(VecGhostGetLocalForm(x, &local));
+  const PetscScalar* X{nullptr};
+  BOUT_DO_PETSC(VecGetArrayRead(local, &X));
+  switch (n_vectors) {
+  case 1:
+    multiply<1>(A, X, Y);
+    break;
+  case 2:
+    multiply<2>(A, X, Y);
+    break;
+  case 3:
+    multiply<3>(A, X, Y);
+    break;
+  default:
+    multiply<interleave>(A, X, Y);
+  }
+  BOUT_DO_PETSC(VecRestoreArrayRead(local, &X));
+  BOUT_DO_PETSC(VecGhostRestoreLocalForm(x, &local));
+}
+
+/// Owned part of a ghosted vector: f(x); then the ghosts are updated
+template <typename F>
+void fillGhosted(Vec x, F f) {
+  PetscScalar* p{nullptr};
+  BOUT_DO_PETSC(VecGetArray(x, &p));
+  f(p);
+  BOUT_DO_PETSC(VecRestoreArray(x, &p));
+  BOUT_DO_PETSC(VecGhostUpdateBegin(x, INSERT_VALUES, SCATTER_FORWARD));
+  BOUT_DO_PETSC(VecGhostUpdateEnd(x, INSERT_VALUES, SCATTER_FORWARD));
+}
+
+/// Pack up to four fields into a ghosted cell vector and update its ghosts
+void packGhosted(const PetscCellMappingPtr& mapping,
+                 const std::vector<const Field3D*>& fields, Vec x) {
+  fillGhosted(x, [&](PetscScalar* p) {
+    std::fill(p, p + (interleave * mapping->localSize()), 0.0);
+    for (std::size_t k = 0; k < fields.size(); ++k) {
+      const Field3D& f = *fields[k];
+      mapping->mapLocalField([&](PetscInt row, const Ind3D& i) {
+        p[(static_cast<std::ptrdiff_t>(interleave) * row) + k] = f[i];
+      });
+    }
+  });
+}
+
+/// Value k of each cell of an interleaved cell array as a field
+Field3D unpackInterleaved(const PetscCellMappingPtr& mapping, const PetscScalar* x,
+                          int k, const Field3D& prototype) {
+  Field3D result{zeroFrom(prototype)};
+  mapping->mapLocalField([&](PetscInt row, const Ind3D& i) {
+    result[i] = x[(static_cast<std::ptrdiff_t>(interleave) * row) + k];
+  });
+  result.setRegion("RGN_NOBNDRY");
+  return result;
+}
 } // namespace
 #else
 struct Div_a_Grad_perp_FCI_unstructured::Impl {};
@@ -977,7 +1143,8 @@ Div_a_Grad_perp_FCI_unstructured::~Div_a_Grad_perp_FCI_unstructured() = default;
 
 #if BOUT_HAS_PETSC
 Div_a_Grad_perp_FCI_unstructured::Div_a_Grad_perp_FCI_unstructured(Mesh* mesh,
-                                                                   BoutReal rho_s0) {
+                                                                   BoutReal rho_s0,
+                                                                   bool single_pass) {
   auto ops = PetscOperators::Cache::get(mesh);
   const auto& cells = ops->cellMapping();
 
@@ -1025,6 +1192,7 @@ Div_a_Grad_perp_FCI_unstructured::Div_a_Grad_perp_FCI_unstructured(Mesh* mesh,
       PetscFacePointToCellOperator(cells, faces, div_rows, div_cols, div_weights)
           * SQ(rho_s0),
       std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt});
+  impl->single_pass = single_pass;
 
   if (mesh->sourceHasVar("dagp_us_left_rows")) {
     auto [l_rows, l_cols, l_weights] = read("dagp_us_left", n_cells, false);
@@ -1142,6 +1310,9 @@ std::vector<Field3D> Div_a_Grad_perp_FCI_unstructured::apply(
     const std::vector<Term>& terms, std::vector<Field3D>* flow_x,
     std::vector<Field3D>* flow_z, bool upwinding) const {
   prepareBatch(terms, flow_x, flow_z);
+  if (impl->single_pass and not upwinding and impl->currentKernel().usable) {
+    return impl->applySinglePass(terms, flow_x, flow_z);
+  }
   const std::size_t n = terms.size();
   // One gradient per distinct f, then the terms that share it, with the same
   // PETSc calls as operator() (bitwise the same results)
@@ -1164,9 +1335,117 @@ std::vector<Field3D> Div_a_Grad_perp_FCI_unstructured::apply(
   }
   return result;
 }
+
+const Div_a_Grad_perp_FCI_unstructured::Impl::Kernel&
+Div_a_Grad_perp_FCI_unstructured::Impl::currentKernel() const {
+  std::vector<Mat> mats{grad.raw(), value.raw(), div.raw()};
+  if (flowR and flowZ) {
+    mats.push_back(flowR->raw());
+    mats.push_back(flowZ->raw());
+  }
+  std::vector<PetscObjectState> states(mats.size());
+  for (std::size_t m = 0; m < mats.size(); ++m) {
+    BOUT_DO_PETSC(PetscObjectStateGet(reinterpret_cast<PetscObject>(mats[m]), &states[m]));
+  }
+  if (kernel and kernel->states == states) {
+    return *kernel;
+  }
+  kernel.emplace();
+  kernel->states = states;
+  kernel->usable = true;
+  for (Mat mat : mats) {
+    PetscBool is_mpiaij{PETSC_FALSE};
+    BOUT_DO_PETSC(PetscObjectTypeCompare(reinterpret_cast<PetscObject>(mat), MATMPIAIJ,
+                                         &is_mpiaij));
+    kernel->usable = kernel->usable and is_mpiaij == PETSC_TRUE;
+  }
+  // The flows read the fluxes with the ghosts of div (zoidberg writes div,
+  // flowR and flowZ with one pattern)
+  int usable = kernel->usable ? 1 : 0;
+  for (std::size_t m = 3; usable == 1 and m < mats.size(); ++m) {
+    usable = sameGhosts(div.raw(), mats[m]) ? 1 : 0;
+  }
+  // The same path on every rank
+  MPI_Allreduce(MPI_IN_PLACE, &usable, 1, MPI_INT, MPI_MIN, BoutComm::get());
+  kernel->usable = usable == 1;
+  if (kernel->usable) {
+    kernel->grad_in = ghostedInput(grad.raw());
+    kernel->value_in = ghostedInput(value.raw());
+    kernel->div_in = ghostedInput(div.raw());
+    PetscInt n_facepoints{0};
+    PetscInt n_cells{0};
+    BOUT_DO_PETSC(MatGetLocalSize(grad.raw(), &n_facepoints, &n_cells));
+    kernel->face.resize(static_cast<std::size_t>(interleave) * n_facepoints);
+    kernel->out.resize(static_cast<std::size_t>(interleave) * n_cells);
+  }
+  return *kernel;
+}
+
+std::vector<Field3D> Div_a_Grad_perp_FCI_unstructured::Impl::applySinglePass(
+    const std::vector<Term>& terms, std::vector<Field3D>* flow_x,
+    std::vector<Field3D>* flow_z) const {
+  const auto& cells = ops->cellMapping();
+  auto& k = *kernel;
+  const bool flows = flow_x != nullptr and flowR and flowZ;
+  std::vector<Field3D> result(terms.size());
+  // Up to four terms at a time: their f (each distinct f once) and a
+  for (std::size_t first = 0; first < terms.size(); first += interleave) {
+    const std::size_t n = std::min<std::size_t>(interleave, terms.size() - first);
+    std::vector<const Field3D*> fs;
+    std::vector<const Field3D*> as;
+    std::array<int, interleave> f_index{};
+    for (std::size_t t = 0; t < n; ++t) {
+      const auto& term = terms[first + t];
+      ASSERT1_FIELDS_COMPATIBLE(term.a, *term.f);
+      const auto found = std::find(fs.begin(), fs.end(), term.f);
+      f_index[t] = static_cast<int>(found - fs.begin());
+      if (found == fs.end()) {
+        fs.push_back(term.f);
+      }
+      as.push_back(&term.a);
+    }
+    const int n_terms = static_cast<int>(n);
+
+    // Face gradients of the f, face values of the a, fluxes
+    packGhosted(cells, fs, *k.grad_in);
+    multiply(static_cast<int>(fs.size()), grad.raw(), *k.grad_in, k.face.data());
+    packGhosted(cells, as, *k.value_in);
+    fillGhosted(*k.div_in, [&](PetscScalar* flux) {
+      multiply(n_terms, value.raw(), *k.value_in, flux);
+      for (std::size_t i = 0; i < k.face.size(); i += interleave) {
+        for (int t = 0; t < n_terms; ++t) {
+          flux[i + t] *= k.face[i + f_index[t]];
+        }
+      }
+    });
+
+    // Divergence and flows of the fluxes
+    const auto unpack = [&](Mat mat, Vec x, std::vector<Field3D>& out) {
+      multiply(n_terms, mat, x, k.out.data());
+      for (int t = 0; t < n_terms; ++t) {
+        out[first + t] = unpackInterleaved(cells, k.out.data(), t, *terms[first + t].f);
+      }
+    };
+    unpack(div.raw(), *k.div_in, result);
+    if (flows) {
+      unpack(flowR->raw(), *k.div_in, *flow_x);
+      unpack(flowZ->raw(), *k.div_in, *flow_z);
+    }
+  }
+  if (flow_x != nullptr and not flows) {
+    for (std::size_t t = 0; t < terms.size(); ++t) {
+      (*flow_x)[t] = zeroFrom(*terms[t].f);
+      (*flow_z)[t] = zeroFrom(*terms[t].f);
+      (*flow_x)[t].setRegion("RGN_NOBNDRY");
+      (*flow_z)[t].setRegion("RGN_NOBNDRY");
+    }
+  }
+  return result;
+}
 #else
 Div_a_Grad_perp_FCI_unstructured::Div_a_Grad_perp_FCI_unstructured(
-    [[maybe_unused]] Mesh* mesh, [[maybe_unused]] BoutReal rho_s0) {
+    [[maybe_unused]] Mesh* mesh, [[maybe_unused]] BoutReal rho_s0,
+    [[maybe_unused]] bool single_pass) {
   throw BoutException("Compile BOUT++ with PETSc to run on unstructured meshes!");
 }
 

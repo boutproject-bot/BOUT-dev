@@ -281,6 +281,11 @@ private:
 /// of the cell-averaged flux vector -a grad_perp f, in normalised units.
 /// Upwinding and flows need the optional grid arrays dagp_us_left/right and
 /// dagp_us_flowR/flowZ; without them upwinding throws and the flows are zero.
+///
+/// The batch call apply() without upwinding reads each matrix once for up to
+/// four terms (own kernel on PETSc's CSR arrays); its results differ from
+/// those of operator() at round-off. operator() and upwinding use PETSc's
+/// MatMult.
 class Div_a_Grad_perp_FCI_unstructured : public Div_a_Grad_perp_FCI {
 public:
   Field3D operator()(const Field3D& a, const Field3D& f, Field3D& flow_xlow,
@@ -289,7 +294,11 @@ public:
   std::vector<Field3D> apply(const std::vector<Term>& terms, std::vector<Field3D>* flow_x,
                              std::vector<Field3D>* flow_z,
                              bool upwinding) const override;
-  Div_a_Grad_perp_FCI_unstructured(Mesh* mesh, BoutReal rho_s0);
+  /// @param single_pass  false: the batch call makes the PETSc calls of
+  ///                      operator() for each term (bitwise the same
+  ///                      results; for tests)
+  Div_a_Grad_perp_FCI_unstructured(Mesh* mesh, BoutReal rho_s0,
+                                   bool single_pass = true);
   ~Div_a_Grad_perp_FCI_unstructured() override;
 
   static std::shared_ptr<Div_a_Grad_perp_FCI> create(Mesh* mesh, BoutReal rho_s0);

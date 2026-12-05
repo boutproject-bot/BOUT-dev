@@ -10,7 +10,12 @@
 #   fields before the call;
 # * passing one flow vector only throws;
 # * the same f object with other data in a second batch call gives the
-#   result for the new data.
+#   result for the new data;
+# * the default batch call (single pass over each matrix, own kernel; up to
+#   4 terms at a time) agrees with the PETSc path at round-off: for every
+#   result and flow, max |difference| / max |reference| over the field
+#   <= 1e-12, and both are finite everywhere; also for a second operator
+#   with other matrices. Single calls after it are bitwise unchanged.
 #
 # Run on 1, 2 and 3 ranks (NXPE: the face gradients need ghost cells).
 
@@ -40,9 +45,13 @@ def test_dagp_unstructured_batch():
         max_result = float(get("max_result"))
         max_flow = float(get("max_flow"))
         flow_error = int(get("flow_error"))
+        max_relative = float(get("max_relative_difference"))
+        not_finite = int(get("not_finite"))
         print(
             f"{nproc} ranks: {differences} differences, follows data {follows}, "
-            f"max |result| {max_result:.3e}, max |flow| {max_flow:.3e}"
+            f"max |result| {max_result:.3e}, max |flow| {max_flow:.3e}, "
+            f"single pass: max relative difference {max_relative:.3e}, "
+            f"{not_finite} not finite"
         )
         if differences != 0:
             failures.append(f"{nproc} ranks: batch differs from single calls")
@@ -54,4 +63,6 @@ def test_dagp_unstructured_batch():
             failures.append(f"{nproc} ranks: flows are zero")
         if flow_error != 1:
             failures.append(f"{nproc} ranks: one flow vector only did not throw")
+        if not max_relative <= 1e-12 or not_finite != 0:
+            failures.append(f"{nproc} ranks: single-pass batch call differs")
     assert not failures, failures
