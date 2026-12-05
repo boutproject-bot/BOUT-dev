@@ -51,6 +51,8 @@
 #    the grid above without wall_layout, with wall_layout = 0 (the old
 #    layout, wall nodes in the x guard cells) and with wall_layout = 2 must
 #    stop with the error "unstructured grids must have wall_layout = 1".
+#    A grid with wall_placement = 2 must stop at mesh load with "unstructured
+#    grids must have wall_placement = 0 or 1".
 # 9. An old (layout 0) grid, as older zoidberg versions wrote it (no
 #    wall_layout, no wall_node, wall nodes in the x guard cells, MXG = 8),
 #    on 4 ranks without NXPE: it must stop with the same error before the
@@ -106,36 +108,40 @@ class TiltedSlab(Slab):
         return np.full(np.shape(x), 0.2)
 
 
+def make_grid(name, placement):
+    pol = UnstructuredPoloidalGrid.slab(
+        9,
+        8,
+        1.0,
+        1.0,
+        R0=1.5,
+        jitter=0.2,
+        jitter_dirs="z",
+        periodic_R=False,
+        periodic_Z=True,
+        seed=3,
+        r_on_walls=True,
+    )
+    make_unstructured_grid(
+        name,
+        pol,
+        TiltedSlab(),
+        ny=NY,
+        Ly=2 * np.pi,
+        dirichlet_walls=True,
+        wall_layout=1,
+        wall_placement=placement,
+        k2=False,
+    )
+    with Dataset(name) as f:
+        assert int(f["wall_layout"][...]) == 1
+        assert int(f["MXG"][...]) == 1
+        assert int(f["wall_placement"][...]) == (placement == "spread")
+
+
 def make_grids():
-    for name, placement in ((GRID, "spread"), (GRID_ENDS, "ends")):
-        pol = UnstructuredPoloidalGrid.slab(
-            9,
-            8,
-            1.0,
-            1.0,
-            R0=1.5,
-            jitter=0.2,
-            jitter_dirs="z",
-            periodic_R=False,
-            periodic_Z=True,
-            seed=3,
-            r_on_walls=True,
-        )
-        make_unstructured_grid(
-            name,
-            pol,
-            TiltedSlab(),
-            ny=NY,
-            Ly=2 * np.pi,
-            dirichlet_walls=True,
-            wall_layout=1,
-            wall_placement=placement,
-            k2=False,
-        )
-        with Dataset(name) as f:
-            assert int(f["wall_layout"][...]) == 1
-            assert int(f["MXG"][...]) == 1
-            assert int(f["wall_placement"][...]) == (placement == "spread")
+    make_grid(GRID, "spread")
+    make_grid(GRID_ENDS, "ends")
 
 
 def wall_rank_grid():
@@ -277,11 +283,14 @@ def nowall_grid():
 
 
 def control_grid(kind):
-    """Copy of the grid without wall_layout, or with wall_layout = 0 or 2"""
+    """Copy of the grid without wall_layout, or with wall_layout = 0 or 2, or
+    with wall_placement = 2 (kind "placement2")"""
     name = f"grid_{kind}.fci.nc"
     shutil.copy(GRID, name)
     with Dataset(name, "a") as f:
-        if kind == "nolayout":
+        if kind == "placement2":
+            f["wall_placement"][...] = 2
+        elif kind == "nolayout":
             f.renameVariable("wall_layout", "unused_wall_layout")
         else:
             f["wall_layout"][...] = int(kind[-1])
@@ -493,11 +502,12 @@ def test_wall_layout_unstructured():
 
     # MMS sources and errors (solver:mms): the wall nodes still do not evolve,
     # and their error is not counted
-    status, out = run("data_mms", GRID, 1, MMS_OPTIONS)
+    grid = GRID
+    status, out = run("data_mms", grid, 1, MMS_OPTIONS)
     assert status == 0, out
-    d = load("data_mms", GRID)
+    d = load("data_mms", grid)
     err = collect("E_T", path="data_mms", xguards=True, yguards=False, info=False)[-1]
-    with Dataset(GRID) as f:
+    with Dataset(grid) as f:
         wall = np.asarray(f["wall_node"][...]) > 0
     results = [
         ("ddt == 0 at the wall cells", np.all(d["ddt_T"][d["wall"]] == 0.0)),
@@ -525,6 +535,19 @@ def test_wall_layout_unstructured():
               f"\t... {'PASS' if ok else 'FAIL'}")
         if not ok:
             failures.append(f"grid {kind} not refused")
+    # A wall_placement other than 0 or 1 is refused at mesh load too, not
+    # only when the dump file is written (its stack trace shows outputVars)
+    status, out = run("data_placement2", control_grid("placement2"), 1)
+    ok = (
+        status != 0
+        and "unstructured grids must have wall_placement = 0 or 1" in out
+        and "found wall_placement = 2" in out
+        and "outputVars" not in out  # not first found when writing the dump file
+    )
+    print(f"grid with wall_placement = 2: stops at mesh load"
+          f"\t... {'PASS' if ok else 'FAIL'}")
+    if not ok:
+        failures.append("grid wall_placement = 2 not refused at load")
 
     # Check 9: an old layout-0 grid on 4 ranks without NXPE is refused
     # before the processor split. Every rank writes the error to its

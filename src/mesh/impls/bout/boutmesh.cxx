@@ -510,6 +510,8 @@ int BoutMesh::load() {
   // MXG) can otherwise fail there first on several ranks, with an error that
   // does not mention wall_layout. Structured meshes are not affected.
   wallLayout();
+  // Likewise refuse a wall_placement other than 0 or 1 (unstructured grids)
+  wallPlacement();
 
   // Get guard cell sizes
   // Try to read from grid file first, then if not found

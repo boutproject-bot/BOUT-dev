@@ -305,6 +305,11 @@ In brief:
   ``wall_placement`` differs from the grid's (absent counts as 0 on both
   sides). Restart with the grid the restart file was written with; a
   regenerated grid of the same mesh may have the other placement.
+  A restart file written without ``wall_placement`` (by BOUT++ before
+  this variable was written, or by a tool such as ``boutdata.restart.create``
+  that does not copy scalars) counts as 0: if it came from a grid with
+  ``wall_placement = 1``, add the integer ``wall_placement = 1`` to the
+  restart files by hand.
 
 Because x and z are index coordinates, input expressions should use the
 grid geometry instead (an expression in x or z for a field stops with an

@@ -279,6 +279,17 @@ TEST_F(WallLayoutTest, WallPlacement) {
                   "= 0")));
 }
 
+/// A structured mesh ignores a grid wall_placement: 0, nothing is read
+TEST_F(WallLayoutTest, StructuredIgnoresPlacement) {
+  Options structured;
+  structured["unstructured"] = 0;
+  structured["wall_placement"] = 1;
+  static_cast<FakeMesh*>(mesh)->setGridDataSource(new FakeGridDataSource(structured));
+  EXPECT_EQ(mesh->wallPlacement(), 0);
+  Options restart;
+  EXPECT_NO_THROW(mesh->checkRestartWallPlacement(restart));
+}
+
 TEST_F(WallLayoutTest, OtherPlacementRefused) {
   grid["wall_placement"] = 2;
   static_cast<FakeMesh*>(mesh)->setGridDataSource(new FakeGridDataSource(grid));
@@ -288,19 +299,20 @@ TEST_F(WallLayoutTest, OtherPlacementRefused) {
 }
 
 /// Unstructured mesh with the wall nodes spread along x (wall_placement =
-/// 1): x = 1 evolving, x = 2 inner wall, x = 3 evolving, x = 4 outer wall,
-/// x = 5 evolving, x = 0 and 6 padding; y = 1, 2 inside, nz = 1. Cell
-/// numbers: the evolving cells in x order, then the inner and the outer
-/// wall cells
+/// 1): x = 1 evolving, x = 2 outer wall, x = 3 evolving, x = 4 inner wall,
+/// x = 5 evolving, x = 0 and 6 padding; y = 1, 2 inside, nz = 1. The outer
+/// wall is before the inner wall in x, so that a mapping ordering the walls
+/// by x instead of by kind fails. Cell numbers: the evolving cells in x
+/// order, then the inner and the outer wall cells
 class WallPlacementTest : public FakeMeshFixture_tmpl<7, 4, 1> {
 public:
   WallPlacementTest() {
     Field3D wall_node{-1.0, mesh};
     Field3D cell_number{-1.0, mesh};
     int number = 0;
-    for (int x : {1, 3, 5, 2, 4}) {
+    for (int x : {1, 3, 5, 4, 2}) {
       for (int y = 1; y <= 2; ++y) {
-        wall_node(x, y, 0) = (x == 2) ? 1 : (x == 4) ? 2 : 0;
+        wall_node(x, y, 0) = (x == 4) ? 1 : (x == 2) ? 2 : 0;
         cell_number(x, y, 0) = number++;
       }
     }
@@ -351,7 +363,7 @@ TEST_F(WallPlacementTest, DirichletNode) {
       for (legacy->first(); !legacy->isDone(); legacy->next()) {
         visited.emplace(legacy->x, legacy->y);
       }
-      EXPECT_EQ(visited, column(reg->label == "wall_in" ? 2 : 4));
+      EXPECT_EQ(visited, column(reg->label == "wall_in" ? 4 : 2));
     }
   }
   for (int y = 1; y <= 2; ++y) {
@@ -376,7 +388,8 @@ TEST_F(WallPlacementTest, RestartCheck) {
 
 #if BOUT_HAS_PETSC
 /// The local PETSc rows are the evolving cells in x order, then the inner
-/// and the outer wall cells, wherever the walls are in x
+/// and the outer wall cells, wherever the walls are in x (here the inner
+/// wall is at x = 4, after the outer wall at x = 2)
 TEST_F(WallPlacementTest, PetscCellMapping) {
   Field3D cell_number{mesh};
   mesh->get(cell_number, "cell_number", -1.0, false);
@@ -399,7 +412,7 @@ TEST_F(WallPlacementTest, PetscCellMapping) {
     field.emplace_back(i.x(), i.y());
   });
   const std::vector<std::pair<int, int>> expected_field{
-      {1, 1}, {1, 2}, {3, 1}, {3, 2}, {5, 1}, {5, 2}, {2, 1}, {2, 2}, {4, 1}, {4, 2}};
+      {1, 1}, {1, 2}, {3, 1}, {3, 2}, {5, 1}, {5, 2}, {4, 1}, {4, 2}, {2, 1}, {2, 2}};
   EXPECT_EQ(field, expected_field);
 
   const std::vector<int> expected_stored{0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
