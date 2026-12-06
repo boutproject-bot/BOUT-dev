@@ -415,9 +415,18 @@ int Mesh::wallPlacement() {
 }
 
 void Mesh::checkRestartWallPlacement(const Options& restart) {
-  const int placement =
-      restart.isSet("wall_placement") ? restart["wall_placement"].as<int>() : 0;
+  const bool has_placement = restart.isSet("wall_placement");
+  const int placement = has_placement ? restart["wall_placement"].as<int>() : 0;
   if (placement != wallPlacement()) {
+    if (not has_placement) {
+      throw BoutException(
+          "The restart file has no wall_placement (written before BOUT++ saved it, "
+          "or by a tool that does not copy it; it counts as 0), the grid "
+          "wall_placement = {:d}: such a restart file fits only a grid with the walls "
+          "at the x ends. If it was written with this grid, add the integer "
+          "wall_placement = {:d} to the restart files",
+          wallPlacement(), wallPlacement());
+    }
     throw BoutException(
         "The restart file has wall_placement = {:d}, the grid wall_placement = {:d} "
         "(0 if absent): the nodes of the grid are at other x positions than in the "

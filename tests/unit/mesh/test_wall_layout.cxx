@@ -376,13 +376,22 @@ TEST_F(WallPlacementTest, DirichletNode) {
   }
 }
 
+/// A restart file without wall_placement (written before it was saved)
+/// counts as 0 and is refused on a grid with wall_placement = 1; the
+/// message says that the file has none. One with wall_placement = 0 is
+/// refused with the values of both
 TEST_F(WallPlacementTest, RestartCheck) {
   Options restart;
+  EXPECT_THAT([&]() { mesh->checkRestartWallPlacement(restart); },
+              ::testing::ThrowsMessage<BoutException>(::testing::AllOf(
+                  ::testing::HasSubstr("The restart file has no wall_placement"),
+                  ::testing::HasSubstr("the grid wall_placement = 1"))));
+  restart["wall_placement"] = 0;
   EXPECT_THAT([&]() { mesh->checkRestartWallPlacement(restart); },
               ::testing::ThrowsMessage<BoutException>(::testing::HasSubstr(
                   "The restart file has wall_placement = 0, the grid wall_placement "
                   "= 1")));
-  restart["wall_placement"] = 1;
+  restart["wall_placement"].force(1);
   EXPECT_NO_THROW(mesh->checkRestartWallPlacement(restart));
 }
 

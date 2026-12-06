@@ -66,7 +66,10 @@
 #    check 1 (wall_placement = 1) is refused on the grid of check 4
 #    (wall_placement = 0) and the reverse, with the error "The restart file
 #    has wall_placement = ..., the grid wall_placement = ..."; on the grid
-#    that wrote it, the restart runs and T is that of the first run.
+#    that wrote it, the restart runs and T is that of the first run. A
+#    restart file without wall_placement (as written before it was saved;
+#    counts as 0) is refused on the grid of check 1 with the error "The
+#    restart file has no wall_placement".
 #
 # Negative control: another outer wall value (bndry_xout) on 2 ranks must
 # fail checks 1 and 2.
@@ -250,6 +253,21 @@ def check_restarts():
             print(f"{text}\t... {'PASS' if ok else 'FAIL'}")
             if not ok:
                 failures.append(text)
+    # The restart files of the grid of check 1 without wall_placement
+    source = f"data_restart_{GRID.split('.')[0]}"
+    path = f"{source}_noplacement"
+    pathlib.Path(path).mkdir(exist_ok=True)
+    for restart in pathlib.Path(source).glob("BOUT.restart.*.nc"):
+        shutil.copy(restart, path)
+        with Dataset(pathlib.Path(path, restart.name), "a") as f:
+            f.renameVariable("wall_placement", "unused_wall_placement")
+    status, out = run(path, GRID, 1, "restart=true")
+    message = "The restart file has no wall_placement"
+    text = f"restart without wall_placement on {GRID}: stops with '{message}'"
+    ok = status != 0 and message in out
+    print(f"{text}\t... {'PASS' if ok else 'FAIL'}")
+    if not ok:
+        failures.append(text)
     return failures
 
 
