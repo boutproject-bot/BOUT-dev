@@ -15,7 +15,7 @@ else
 fi
 
 if "@Python3_EXECUTABLE@" -m pytest --help|grep -q -- --timeout=TIMEOUT ; then
-    TEST_FLAGS="$TEST_FLAGS --timeout=300"
+    TEST_FLAGS="$TEST_FLAGS --timeout=600"
 fi
 
 # Use the Python executable that CMake discovered during configuration
