@@ -226,7 +226,9 @@ Python module, whose docstring describes the grid-file contract in full.
 In brief:
 
 - The nodes of each poloidal plane are stored along x, and ``nz = 1``
-  (``nx = n_nodes + 2*MXG``, ``MXG = 1``, ``MYG = 1``). The x guard
+  (``nx = n_nodes + 2*MXG``, ``MXG = 1``, ``MYG = 1``; grids with another
+  ``nz`` are refused when the mesh is loaded, and ``MYG`` other than 1
+  when the FCI maps are made). The x guard
   cells are padding, not used by any unstructured operator; Dirichlet
   wall nodes, if any, are inside the x range (see below). Index
   neighbours in
@@ -244,11 +246,26 @@ In brief:
      [mesh:paralleltransform:xzinterpolation]
      type = precomputed
 
+  (other interpolation types are refused).
+  ``integrateParallelSlices`` is not supported and stops with an error.
+
 - ``forward/backward_xt_prime`` only classify points: ``MXG + k`` if the
   field line from node ``k`` stays in the domain, ``-1`` or ``nx`` if it
   hits an inner or outer wall. Parallel boundary points use the node
   position as the intersection, so function-valued parallel boundary
-  conditions are evaluated there.
+  conditions are evaluated there. Points below ``xstart`` (inner wall
+  hits) go into the inner parallel boundary regions (``xin``), the others
+  (outer wall hits, and with zoidberg also the ends of field lines that
+  leave a domain that is not periodic in y) into the outer ones
+  (``xout``).
+- The parallel boundary of `Coordinates::getYBoundary` (``YBoundary``,
+  used for example by the Hermes-3 sheath boundary conditions) is chosen on
+  FCI meshes with the options ``mesh:outer_x`` (default ``true``: the
+  outer regions, in both directions along the field) and ``mesh:inner_x``
+  (default ``false``: the inner regions). So by default ``YBoundary``
+  takes the outer wall hits only; set ``mesh:inner_x = true`` to include
+  the inner wall hits. ``mesh:lower_y`` and ``mesh:upper_y`` are only read
+  on meshes that are not FCI.
 - `FV::Div_a_Grad_perp_FCI::create` returns an implementation that applies
   sparse matrices from the grid file (node-centred finite volumes in the
   poloidal plane). Upwinding uses a reconstruction of ``a`` from the side
