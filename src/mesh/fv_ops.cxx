@@ -1208,21 +1208,55 @@ Div_a_Grad_perp_FCI_unstructured::Div_a_Grad_perp_FCI_unstructured(Mesh* mesh,
   // Columns of the cell-space matrices are stored cell numbers; grids may
   // omit the parallel-boundary virtual cells (numbered last), so ncols can
   // be smaller than the cell space. Face-point columns must match exactly.
-  const auto read = [&](const std::string& name, int max_ncols, bool exact) {
+  // Each matrix has a row for every face point or cell (assembleFromCSR
+  // would leave rows beyond the rows array empty), is a consistent CSR
+  // matrix, and has its columns in [0, ncols). The grid data are the same
+  // on every processor, so all fail together.
+  const auto read = [&](const std::string& name, int max_ncols, bool exact,
+                        int n_rows, const std::string& n_rows_name) {
     const int ncols = meshGetInt(mesh, name + "_ncols");
     if (ncols > max_ncols or (exact and ncols != max_ncols)) {
       throw BoutException("{}_ncols = {} does not match the grid ({})", name, ncols,
                           max_ncols);
     }
-    return std::make_tuple(meshGetArray<int>(mesh, name + "_rows"),
-                           meshGetArray<int>(mesh, name + "_columns"),
-                           meshGetArray<BoutReal>(mesh, name + "_weights"));
+    auto rows = meshGetArray<int>(mesh, name + "_rows");
+    auto columns = meshGetArray<int>(mesh, name + "_columns");
+    auto weights = meshGetArray<BoutReal>(mesh, name + "_weights");
+    if (static_cast<int>(rows.size()) != n_rows + 1) {
+      throw BoutException("{}_rows has {} entries, expected {} + 1 = {}", name,
+                          rows.size(), n_rows_name, n_rows + 1);
+    }
+    bool consistent = columns.size() == weights.size() and rows[0] == 0
+                      and rows[n_rows] == static_cast<int>(columns.size());
+    for (int row = 0; consistent and row < n_rows; ++row) {
+      consistent = rows[row] <= rows[row + 1];
+    }
+    if (not consistent) {
+      throw BoutException("{}_rows/columns/weights are not a consistent CSR matrix",
+                          name);
+    }
+    for (const int column : columns) {
+      if (column < 0 or column >= ncols) {
+        throw BoutException("{}_columns: column index {} outside [0, {}_ncols = {})",
+                            name, column, name, ncols);
+      }
+    }
+    return std::make_tuple(rows, columns, weights);
+  };
+  const auto read_face_rows = [&](const std::string& name, int max_ncols, bool exact) {
+    return read(name, max_ncols, exact, n_facepoints, "dagp_us_n_facepoints");
   };
 
   const int n_cells = static_cast<int>(cells->globalSize());
-  auto [grad_rows, grad_cols, grad_weights] = read("dagp_us_gradp", n_cells, false);
-  auto [value_rows, value_cols, value_weights] = read("dagp_us_value", n_cells, false);
-  auto [div_rows, div_cols, div_weights] = read("dagp_us_div", n_facepoints, true);
+  const auto read_cell_rows = [&](const std::string& name, int max_ncols, bool exact) {
+    return read(name, max_ncols, exact, n_cells, "total_cells");
+  };
+  auto [grad_rows, grad_cols, grad_weights] =
+      read_face_rows("dagp_us_gradp", n_cells, false);
+  auto [value_rows, value_cols, value_weights] =
+      read_face_rows("dagp_us_value", n_cells, false);
+  auto [div_rows, div_cols, div_weights] =
+      read_cell_rows("dagp_us_div", n_facepoints, true);
 
   // The grid data are in metres; convert to normalised units as the
   // structured operator does (its volume is divided by rho_s0^2)
@@ -1235,14 +1269,16 @@ Div_a_Grad_perp_FCI_unstructured::Div_a_Grad_perp_FCI_unstructured(Mesh* mesh,
   impl->single_pass = single_pass;
 
   if (mesh->sourceHasVar("dagp_us_left_rows")) {
-    auto [l_rows, l_cols, l_weights] = read("dagp_us_left", n_cells, false);
-    auto [r_rows, r_cols, r_weights] = read("dagp_us_right", n_cells, false);
+    auto [l_rows, l_cols, l_weights] = read_face_rows("dagp_us_left", n_cells, false);
+    auto [r_rows, r_cols, r_weights] = read_face_rows("dagp_us_right", n_cells, false);
     impl->left.emplace(faces, cells, l_rows, l_cols, l_weights);
     impl->right.emplace(faces, cells, r_rows, r_cols, r_weights);
   }
   if (mesh->sourceHasVar("dagp_us_flowR_rows")) {
-    auto [fr_rows, fr_cols, fr_weights] = read("dagp_us_flowR", n_facepoints, true);
-    auto [fz_rows, fz_cols, fz_weights] = read("dagp_us_flowZ", n_facepoints, true);
+    auto [fr_rows, fr_cols, fr_weights] =
+        read_cell_rows("dagp_us_flowR", n_facepoints, true);
+    auto [fz_rows, fz_cols, fz_weights] =
+        read_cell_rows("dagp_us_flowZ", n_facepoints, true);
     // Flux vector in normalised units: one length scale (rho_s0) fewer
     // than the divergence
     impl->flowR.emplace(

@@ -43,6 +43,11 @@
 #   entries), a dagp_us_facepoint_owner array of the wrong length and
 #   dagp_us_{gradp,value,div}_ncols that do not match the grid; each run stops
 #   with the message of its check (an unmodified grid creates the operator);
+# * the same checks for every dagp_us_* matrix as for K2: a rows array of the
+#   wrong length (one entry short; gradp, left, div, flowZ), an inconsistent
+#   CSR matrix (rows[-1] != number of entries: value, right; rows not
+#   non-decreasing: div) and a column index outside [0, ncols) (gradp,
+#   div, flowR); the dagp cases run on 1 rank and on 2 ranks (NYPE = 2);
 # * the K2 results with the nodes split between 2 ranks (NXPE = 2) are those
 #   on 1 rank, on the straight and on the tilted grid;
 # * normalised metric (length_normalisation = L: g_ij / L^2, J / L^3, as
@@ -391,7 +396,8 @@ def check_broken_k2(grid):
 
 def check_broken_dagp(grid):
     """Grids with inconsistent dagp_us_* data: creating the perpendicular
-    operator stops with the message of the check that fails"""
+    operator stops with the message of the check that fails, on 1 rank and
+    on 2 ranks (NYPE = 2)"""
 
     def facepoints(ds):
         ds["dagp_us_n_facepoints"].assignValue(int(ds["dagp_us_n_facepoints"][...]) + 1)
@@ -405,40 +411,129 @@ def check_broken_dagp(grid):
     def div_ncols(ds):
         ds["dagp_us_div_ncols"].assignValue(int(ds["dagp_us_div_ncols"][...]) + 1)
 
+    def rows_size(ds):
+        pass  # the file is rewritten without the last entry of the variable
+
+    def csr_end(name):
+        # rows[-1] no longer equals the number of entries
+        def modify(ds):
+            ds[f"{name}_rows"][-1] -= 1
+
+        return modify
+
+    def csr_order(name):
+        # rows[0] = 0 and rows[-1] unchanged, but row 0 ends after row 1
+        # starts (rows not non-decreasing): row 0 would take the entries of
+        # row 1, and row 1 would be empty
+        def modify(ds):
+            rows = ds[f"{name}_rows"]
+            rows[1] = int(rows[2]) + 1
+
+        return modify
+
+    def column(name, value):
+        # One column index outside [0, ncols): value(ncols)
+        def modify(ds):
+            ds[f"{name}_columns"][0] = value(int(ds[f"{name}_ncols"][...]))
+
+        return modify
+
+    with Dataset(grid) as ds:
+        n_facepoints = int(ds["dagp_us_n_facepoints"][...])
+        n_cells = int(ds["total_cells"][...])
+    # Truncated rows arrays: one entry short
+    face_rows = (
+        f"_rows has {n_facepoints} entries, expected dagp_us_n_facepoints + 1 = "
+        f"{n_facepoints + 1}"
+    )
+    cell_rows = f"_rows has {n_cells} entries, expected total_cells + 1 = {n_cells + 1}"
+    csr_message = "{}_rows/columns/weights are not a consistent CSR matrix"
     cases = {
         "facepoint owner": (facepoints, "dagp_us_facepoint_owner has"),
         "gradp ncols": (ncols("dagp_us_gradp_ncols"), "dagp_us_gradp_ncols = "),
         "value ncols": (ncols("dagp_us_value_ncols"), "dagp_us_value_ncols = "),
         "div ncols": (div_ncols, "dagp_us_div_ncols = "),
+        # Row counts: face-point rows (gradp, value, left, right) and cell
+        # rows (div, flowR, flowZ); the optional matrices too
+        "gradp rows size": (
+            rows_size,
+            "dagp_us_gradp" + face_rows,
+            "dagp_us_gradp_rows",
+        ),
+        "left rows size": (
+            rows_size,
+            "dagp_us_left" + face_rows,
+            "dagp_us_left_rows",
+        ),
+        "div rows size": (
+            rows_size,
+            "dagp_us_div" + cell_rows,
+            "dagp_us_div_rows",
+        ),
+        "flowZ rows size": (
+            rows_size,
+            "dagp_us_flowZ" + cell_rows,
+            "dagp_us_flowZ_rows",
+        ),
+        # CSR consistency
+        "value csr": (csr_end("dagp_us_value"), csr_message.format("dagp_us_value")),
+        "div csr order": (csr_order("dagp_us_div"), csr_message.format("dagp_us_div")),
+        "right csr": (csr_end("dagp_us_right"), csr_message.format("dagp_us_right")),
+        # Column ranges
+        "gradp column": (
+            column("dagp_us_gradp", lambda n: n),
+            "dagp_us_gradp_columns: column index ",
+        ),
+        "div column": (
+            column("dagp_us_div", lambda n: -1),
+            "dagp_us_div_columns: column index -1 outside [0, dagp_us_div_ncols = ",
+        ),
+        "flowR column": (
+            column("dagp_us_flowR", lambda n: n),
+            "dagp_us_flowR_columns: column index ",
+        ),
     }
     checks = {}
 
-    def create(filename, path):
+    def create(filename, path, nproc):
         pathlib.Path(path).mkdir(exist_ok=True)
         shutil.copy("data/BOUT.inp", path)
+        for log in pathlib.Path(path).glob("BOUT.log.*"):
+            log.unlink()  # no logs of an earlier run
         status, out = launch(
-            f"./test_petsc_operators_unstructured -d {path} NYPE=1 mesh:file={filename} "
-            "dagp=true",
-            nproc=1,
+            f"./test_petsc_operators_unstructured -d {path} NYPE={nproc} "
+            f"mesh:file={filename} dagp=true",
+            nproc=nproc,
             pipe=True,
         )
         pathlib.Path(path, "run.log").write_text(out)
+        # On 2 ranks every rank stops with the same error; the first rank
+        # to abort can kill rank 0 before it writes to stdout, so the
+        # message is looked for in the logs of all ranks too
+        for log in sorted(pathlib.Path(path).glob("BOUT.log.*")):
+            out += log.read_text(errors="replace")
         return status, out
 
-    # The unmodified grid creates the operator
-    status, out = create(grid, "data_dagp_ok")
-    checks["dagp unmodified grid: operator created"] = (
-        0.0 if status == 0 and "dagp operator created" in out else 1.0
-    )
-    for name, (modify, message) in cases.items():
-        broken = f"grid_dagp_{name.replace(' ', '_')}.fci.nc"
-        shutil.copy(grid, broken)
-        with Dataset(broken, "a") as ds:
-            modify(ds)
-        status, out = create(broken, f"data_dagp_{name.replace(' ', '_')}")
-        checks[f"dagp broken {name}: stops with '{message}'"] = (
-            0.0 if status != 0 and message in out else 1.0
+    for nproc in (1, 2):
+        # The unmodified grid creates the operator
+        status, out = create(grid, f"data_dagp_ok_np{nproc}", nproc)
+        checks[f"dagp unmodified grid, {nproc} rank(s): operator created"] = (
+            0.0 if status == 0 and "dagp operator created" in out else 1.0
         )
+        for name, (modify, message, *truncate) in cases.items():
+            broken = f"grid_dagp_{name.replace(' ', '_')}.fci.nc"
+            if truncate:
+                truncate_variable(grid, broken, truncate[0])
+            else:
+                shutil.copy(grid, broken)
+            with Dataset(broken, "a") as ds:
+                modify(ds)
+            status, out = create(
+                broken, f"data_dagp_{name.replace(' ', '_')}_np{nproc}", nproc
+            )
+            checks[f"dagp broken {name}, {nproc} rank(s): stops with '{message}'"] = (
+                0.0 if status != 0 and message in out else 1.0
+            )
     return report("broken dagp grids", checks)
 
 
