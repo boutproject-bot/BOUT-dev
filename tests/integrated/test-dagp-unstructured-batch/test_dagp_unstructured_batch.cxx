@@ -1,6 +1,7 @@
 // Batch call of the unstructured perpendicular operator against single
 // calls (bitwise), and the single-pass batch call against the PETSc path
-// (round-off). See test_dagp_unstructured_batch.py.
+// (round-off), and which path the batch calls take (MatMult calls counted
+// with the PETSc event log). See test_dagp_unstructured_batch.py.
 
 #include "bout/bout.hxx"
 #include "bout/boutcomm.hxx"
@@ -12,8 +13,10 @@
 #include "bout/options.hxx"
 #include "bout/options_io.hxx"
 #include "bout/output.hxx"
+#include "bout/petsclib.hxx"
 
 #include <fmt/format.h>
+#include <petsclog.h>
 
 #include <algorithm>
 #include <array>
@@ -232,9 +235,13 @@ int main(int argc, char** argv) {
       const auto expected =
           reference->apply({{a, &f1}, {2.0 * a, &f1}}, nullptr, nullptr, false);
       int other = 0;
+      // The results change somewhere (all ranks: a rank that holds only
+      // wall nodes has zero results for any data)
+      int changed = bitwiseDifferences(first[0], second[0]);
+      MPI_Allreduce(MPI_IN_PLACE, &changed, 1, MPI_INT, MPI_SUM, BoutComm::get());
       if (relativeDifference(second[0], expected[0], other) > 1e-12
           or relativeDifference(second[1], expected[1], other) > 1e-12 or other != 0
-          or bitwiseDifferences(first[0], second[0]) == 0) {
+          or changed == 0) {
         follows = 0;
       }
     }
@@ -256,6 +263,40 @@ int main(int argc, char** argv) {
       compare(*dagp, {{4.0 * a, &f0}}, {batch[0]}, nullptr, nullptr, false);
     }
 
+    // Which path the batch calls take: the PETSc path applies the matrices
+    // with MatMult (PetscOperator::apply), the single-pass kernel reads the
+    // matrix arrays itself and makes no MatMult call. MatMult calls on all
+    // ranks, counted with the PETSc event log; -1 if not counted
+    int kernel_mults = -1;
+    int reference_mults = -1;
+    int upwinding_mults = -1;
+    if (mesh->isUnstructured()) {
+      BOUT_DO_PETSC(PetscLogDefaultBegin());
+      PetscLogEvent mat_mult{0};
+      BOUT_DO_PETSC(PetscLogEventGetId("MatMult", &mat_mult));
+      const auto count = [&]() {
+        PetscEventPerfInfo info{};
+        BOUT_DO_PETSC(PetscLogEventGetPerfInfo(0, mat_mult, &info));
+        return info.count;
+      };
+      const auto mults = [&](const FV::Div_a_Grad_perp_FCI& op, bool upwinding) {
+        // Five terms (two calls of the kernel), with flows
+        const std::vector<FV::Div_a_Grad_perp_FCI::Term> terms{
+            {a, &f0}, {f2, &f1}, {2.0 * a, &f0}, {a, &f3}, {f1, &f4}};
+        std::vector<Field3D> flow_x;
+        std::vector<Field3D> flow_z;
+        const int before = count();
+        op.apply(terms, &flow_x, &flow_z, upwinding);
+        int calls = count() - before;
+        MPI_Allreduce(MPI_IN_PLACE, &calls, 1, MPI_INT, MPI_SUM, BoutComm::get());
+        return calls;
+      };
+      kernel_mults = mults(*dagp, false);
+      // Controls: the reference operator, and upwinding (PETSc path)
+      reference_mults = mults(*reference, false);
+      upwinding_mults = mults(*dagp, true);
+    }
+
     MPI_Allreduce(MPI_IN_PLACE, &differences, 1, MPI_INT, MPI_SUM, BoutComm::get());
     MPI_Allreduce(MPI_IN_PLACE, &follows, 1, MPI_INT, MPI_MIN, BoutComm::get());
     MPI_Allreduce(MPI_IN_PLACE, &flow_error, 1, MPI_INT, MPI_MIN, BoutComm::get());
@@ -271,6 +312,9 @@ int main(int argc, char** argv) {
     dump["flow_error"] = flow_error;
     dump["max_relative_difference"] = max_relative;
     dump["not_finite"] = not_finite;
+    dump["kernel_mat_mults"] = kernel_mults;
+    dump["reference_mat_mults"] = reference_mults;
+    dump["upwinding_mat_mults"] = upwinding_mults;
     bout::writeDefaultOutputFile(dump);
   }
 
