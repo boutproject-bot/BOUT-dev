@@ -512,6 +512,10 @@ int BoutMesh::load() {
   wallLayout();
   // Likewise refuse a wall_placement other than 0 or 1 (unstructured grids)
   wallPlacement();
+  // Unstructured grids store the nodes of each poloidal plane along x
+  if (isUnstructured() and nz != 1) {
+    throw BoutException("unstructured grids must have nz = 1 (found nz = {:d})", nz);
+  }
 
   // Get guard cell sizes
   // Try to read from grid file first, then if not found

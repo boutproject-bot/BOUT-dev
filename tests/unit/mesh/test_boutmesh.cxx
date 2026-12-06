@@ -251,6 +251,34 @@ TEST_F(BoutMeshTest, SingleCoreDecomposition) {
   bout::globals::mpi = nullptr;
 }
 
+// Unstructured grids store the nodes of each plane along x: a grid with
+// nz != 1 is refused at load, with a message that names nz. The same sizes
+// on a structured grid load
+TEST_F(BoutMeshTest, UnstructuredNzRefused) {
+  for (const int unstructured : {1, 0}) {
+    Options options{};
+    options["ny"] = 1;
+    options["nx"] = 4;
+    options["nz"] = 2;
+    options["MXG"] = 1;
+    options["MYG"] = 0;
+    options["unstructured"] = unstructured;
+    options["wall_layout"] = 1;
+
+    bout::globals::mpi = new MpiWrapper();
+    BoutMesh mesh{new GridFromOptions{&options}, &options};
+    if (unstructured != 0) {
+      EXPECT_THAT([&]() { mesh.load(); },
+                  ::testing::ThrowsMessage<BoutException>(::testing::HasSubstr(
+                      "unstructured grids must have nz = 1 (found nz = 2)")));
+    } else {
+      EXPECT_NO_THROW(mesh.load());
+    }
+    delete bout::globals::mpi;
+    bout::globals::mpi = nullptr;
+  }
+}
+
 struct SetYDecompositionTestParameters {
   BoutMeshExposer::YDecompositionIndices input;
   BoutMeshExposer::YDecompositionIndices expected;
