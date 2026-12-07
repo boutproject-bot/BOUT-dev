@@ -1,0 +1,11 @@
+# Memory use of the grid arrays (made by the test): see test_grid_memory_unstructured.py
+
+[mesh]
+extrapolate_y = false
+
+[mesh:paralleltransform]
+type = fci
+y_periodic = false
+
+[mesh:paralleltransform:xzinterpolation]
+type = precomputed
