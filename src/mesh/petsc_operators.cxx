@@ -223,6 +223,14 @@ PetscInt PetscIndexMapping::storedToPetsc(int stored_index) const {
 
 void PetscIndexMapping::buildPermutation(PetscInt nlocal, PetscInt nglobal,
                                          const std::vector<int>& stored_indices) {
+  // A negative size is PETSC_DECIDE/PETSC_DETERMINE to MatSetSizes, which would
+  // silently take the sum of the local sizes. nglobal comes from the grid file,
+  // which every rank reads, so all ranks throw here, before any collective call
+  if (nglobal < 0) {
+    throw BoutException("The size of an index space is negative ({}); the grid file is "
+                        "inconsistent",
+                        nglobal);
+  }
   global_size = nglobal;
   local_stored_indices = stored_indices;
 

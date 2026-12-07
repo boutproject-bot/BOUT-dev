@@ -104,15 +104,31 @@ TEST_F(PetscMappingTest, not_a_permutation) {
 TEST_F(PetscMappingTest, negative_stored_index) {
   // Stored indices {-1, 0} for a space of 2: PETSc ignores the negative column,
   // so the numbers add up but the column sums are 0 and 1. Builds with
-  // CHECK >= 1 stop earlier, at the assertion on the sign; others at the
-  // permutation check. Both are a BoutException
+  // CHECK >= 1 stop at the assertion on the sign, others at the permutation
+  // check; each build must reach exactly the path that is meant to catch it
+#if CHECK >= 1
+  const std::string expected = "stored_col >= 0";
+#else
+  const std::string expected = "not a permutation of [0, 2)";
+#endif
   try {
     PetscLegMapping mapping(2, {-1, 0});
     FAIL() << "No exception";
   } catch (const BoutException& e) {
     const std::string what = e.what();
-    EXPECT_TRUE(what.find("stored_col >= 0") != std::string::npos
-                or what.find("not a permutation of [0, 2)") != std::string::npos)
+    EXPECT_TRUE(what.find(expected) != std::string::npos) << what;
+  }
+}
+
+TEST_F(PetscMappingTest, negative_global_size) {
+  // -1 is PETSC_DECIDE to MatSetSizes: the size would be taken from the local
+  // sizes and the permutation check skipped. It is refused with its own message
+  try {
+    PetscLegMapping mapping(-1, {});
+    FAIL() << "No exception";
+  } catch (const BoutException& e) {
+    const std::string what = e.what();
+    EXPECT_TRUE(what.find("size of an index space is negative (-1)") != std::string::npos)
         << what;
   }
 }
