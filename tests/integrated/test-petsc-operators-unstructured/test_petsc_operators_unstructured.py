@@ -48,6 +48,12 @@
 #   CSR matrix (rows[-1] != number of entries: value, right; rows not
 #   non-decreasing: div) and a column index outside [0, ncols) (gradp,
 #   div, flowR); the dagp cases run on 1 rank and on 2 ranks (NYPE = 2);
+# * the ranks read only their own rows of these matrices, and the column range
+#   is checked on those: a column outside the range in a row owned by one rank
+#   only (the first and the last evolving cell, on the ranks of the two y
+#   halves, NYPE = 2) makes both ranks stop with the same error, which names
+#   the rank that found it (dagp: div, K2: forward); without the catch
+#   options the run stops, without a hang;
 # * the K2 results with the nodes split between 2 ranks (NXPE = 2) are those
 #   on 1 rank, on the straight and on the tilted grid;
 # * normalised metric (length_normalisation = L: g_ij / L^2, J / L^3, as
@@ -536,6 +542,107 @@ def check_broken_dagp(grid):
     return report("broken dagp grids", checks)
 
 
+def check_fail_together(grid):
+    """A column outside the range in a row of one rank only: all ranks stop with the
+    same error (NYPE = 2: the first evolving cell is on rank 0, the last on rank 1)"""
+    with Dataset(grid) as ds:
+        last_cell = int(np.max(ds["cell_number"][:]))
+        n_legs = int(ds["n_forward_legs"][...])
+
+    def entry(ds, name, cell):
+        rows = ds[f"{name}_rows"][:]
+        assert rows[cell] < rows[cell + 1]  # the row has entries
+        return int(rows[cell])
+
+    def dagp(cell):
+        def modify(ds):
+            ds["dagp_us_div_columns"][entry(ds, "dagp_us_div", cell)] = -1
+
+        return modify
+
+    def k2(cell):
+        def modify(ds):
+            ds["k2_forward_columns"][entry(ds, "k2_forward", cell)] = n_legs
+
+        return modify
+
+    cases = {
+        "dagp, first cell": (
+            dagp(0),
+            "dagp=true",
+            "dagp_catch=true",
+            0,
+            "dagp failed",
+            "dagp_us_div_columns: column index -1 outside",
+        ),
+        "dagp, last cell": (
+            dagp(last_cell),
+            "dagp=true",
+            "dagp_catch=true",
+            1,
+            "dagp failed",
+            "dagp_us_div_columns: column index -1 outside",
+        ),
+        "K2, first cell": (
+            k2(0),
+            "",
+            "k2_catch=true",
+            0,
+            "K2 failed",
+            f"k2_forward_columns: leg index {n_legs} outside",
+        ),
+        "K2, last cell": (
+            k2(last_cell),
+            "",
+            "k2_catch=true",
+            1,
+            "K2 failed",
+            f"k2_forward_columns: leg index {n_legs} outside",
+        ),
+    }
+    checks = {}
+    for name, (modify, args, catch_args, owner, prefix, message) in cases.items():
+        label = name.replace(", ", "_").replace(" ", "_")
+        broken = f"grid_together_{label}.fci.nc"
+        shutil.copy(grid, broken)
+        with Dataset(broken, "a") as ds:
+            modify(ds)
+        for catch in (True, False):
+            path = f"data_together_{label}_{'catch' if catch else 'abort'}"
+            pathlib.Path(path).mkdir(exist_ok=True)
+            shutil.copy("data/BOUT.inp", path)
+            for log in pathlib.Path(path).glob("BOUT.log.*"):
+                log.unlink()
+            command = (
+                f"timeout 120 ./test_petsc_operators_unstructured -d {path} NYPE=2 "
+                f"mesh:file={broken} {args} {catch_args if catch else ''}"
+            )
+            status, out = launch(command, nproc=2, pipe=True)
+            pathlib.Path(path, "run.log").write_text(out)
+            logs = [
+                pathlib.Path(path, f"BOUT.log.{rank}").read_text(errors="replace")
+                for rank in range(2)
+            ]
+            if catch:
+                together = status == 0 and all(
+                    f"{prefix} on rank {rank}: " in log
+                    and message in log
+                    and f"(first found on rank {owner})" in log
+                    for rank, log in enumerate(logs)
+                )
+                checks[
+                    f"{name}, 2 ranks: both ranks fail with '{message}' "
+                    f"(found on rank {owner})"
+                ] = 0.0 if together else 1.0
+            else:
+                # Without the catch the run stops (124 = timeout: a hang)
+                stopped = status not in (0, 124) and message in out + "".join(logs)
+                checks[f"{name}, 2 ranks: the run stops without a hang"] = (
+                    0.0 if stopped else 1.0
+                )
+    return report("fail together", checks)
+
+
 # K2 outputs that must not depend on the domain decomposition
 K2_OUTPUTS = (
     "k2_div_bndry",
@@ -594,6 +701,8 @@ def test_petsc_operators_unstructured():
         failures += check_k2_decomposition("grid.fci.nc", "data_np1", "data_k2_nxpe2")
         failures += check_broken_k2("grid.fci.nc")
     failures += check_broken_dagp("grid.fci.nc")
+    if k2_straight:
+        failures += check_fail_together("grid.fci.nc")
     for grid, ok, ref in (
         ("grid.fci.nc", k2_straight, "data_np2"),
         ("grid_tilted.fci.nc", k2_tilted, "data_tilted_np2"),

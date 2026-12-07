@@ -4,6 +4,7 @@
 
 #include "bout/assert.hxx"
 #include "bout/bout_types.hxx"
+#include "bout/boutcomm.hxx"
 #include "bout/boutexception.hxx"
 #include "bout/coordinates.hxx"
 #include "bout/field2d.hxx"
@@ -19,6 +20,7 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <optional>
@@ -33,6 +35,156 @@ PetscIndexMapping::~PetscIndexMapping() {
   if (mat_petsc_to_stored != nullptr) {
     BOUT_DO_PETSC(MatDestroy(&mat_petsc_to_stored));
   }
+}
+
+namespace {
+/// A 1D array of the grid source. Ranges of it are read when the source tells
+/// the size of the array without reading it. Otherwise (e.g. GridFromOptions: an
+/// empty shape means unknown) the array is read in full.
+template <typename T>
+class SourceArray {
+public:
+  SourceArray(Mesh* mesh, std::string name) : mesh(mesh), name(std::move(name)) {
+    const std::vector<int> shape = mesh->sourceVarShape(this->name);
+    if (shape.size() == 1) {
+      array_size = shape[0];
+    } else {
+      ranged = false;
+      if (mesh->get(full, this->name) != 0) {
+        throw BoutException("PetscOperators requires array '{}'", this->name);
+      }
+      array_size = full.size();
+    }
+  }
+
+  int size() const { return array_size; }
+
+  /// Values [offset, offset + len), which must be inside the array
+  std::vector<T> read(int offset, int len) const {
+    if (not ranged) {
+      return std::vector<T>(full.begin() + offset, full.begin() + offset + len);
+    }
+    std::vector<T> result;
+    if (mesh->get(result, name, len, offset) != 0) {
+      throw BoutException("PetscOperators requires array '{}'", name);
+    }
+    return result;
+  }
+
+private:
+  Mesh* mesh;
+  std::string name;
+  bool ranged{true};
+  int array_size{0};
+  Array<T> full; ///< Only if not ranged
+};
+
+/// Append the runs of the file entries [start, end) of a CSR matrix to @p local
+void appendRun(const SourceArray<int>& columns, const SourceArray<BoutReal>& weights,
+               int start, int end, LocalCSR& local) {
+  if (end > start) {
+    const auto run_columns = columns.read(start, end - start);
+    local.cols.insert(local.cols.end(), run_columns.begin(), run_columns.end());
+    const auto run_weights = weights.read(start, end - start);
+    local.weights.insert(local.weights.end(), run_weights.begin(), run_weights.end());
+  }
+}
+} // namespace
+
+LocalCSR readLocalCSR(Mesh* mesh, const CSRSpec& spec,
+                      const std::vector<int>& local_rows) {
+  const SourceArray<int> rows_array(mesh, spec.name + "_rows");
+  const SourceArray<int> columns(mesh, spec.name + "_columns");
+  const SourceArray<BoutReal> weights(mesh, spec.name + "_weights");
+
+  // Structure, on the whole rows array: the same on every rank
+  if (rows_array.size() != spec.n_rows + 1) {
+    throw BoutException("{}_rows has {} entries, expected {} + 1 = {}", spec.name,
+                        rows_array.size(), spec.n_rows_name, spec.n_rows + 1);
+  }
+  const std::vector<int> rows = rows_array.read(0, spec.n_rows + 1);
+  bool consistent = columns.size() == weights.size() and rows[0] == 0
+                    and rows[spec.n_rows] == columns.size();
+  for (int row = 0; consistent and row < spec.n_rows; ++row) {
+    consistent = rows[row] <= rows[row + 1];
+  }
+  if (not consistent) {
+    throw BoutException("{}_rows/columns/weights are not a consistent CSR matrix",
+                        spec.name);
+  }
+
+  // The entries of the owned rows. Rows that are next to each other in the file
+  // are read together
+  LocalCSR local;
+  int run_start{0};
+  int run_end{0};
+  for (const int stored_row : local_rows) {
+    if (stored_row >= 0 and stored_row < spec.n_rows) {
+      const int start = rows[stored_row];
+      const int end = rows[stored_row + 1];
+      if (start != run_end) {
+        appendRun(columns, weights, run_start, run_end, local);
+        run_start = start;
+      }
+      run_end = end;
+    }
+    local.ptr.push_back(static_cast<int>(local.cols.size()) + (run_end - run_start));
+  }
+  appendRun(columns, weights, run_start, run_end, local);
+
+  // Columns, on the owned entries. No rank throws before all have taken part in
+  // the collective, so that all fail together
+  std::array<int, 2> bad{0, 0}; // found, column
+  for (const int column : local.cols) {
+    if (column < 0 or column >= spec.n_cols) {
+      bad = {1, column};
+      break;
+    }
+  }
+  std::vector<int> found(2 * BoutComm::size());
+  MPI_Allgather(bad.data(), 2, MPI_INT, found.data(), 2, MPI_INT, BoutComm::get());
+  for (int rank = 0; rank < BoutComm::size(); ++rank) {
+    if (found[2 * rank] != 0) {
+      throw BoutException(
+          "{}_columns: {} {} outside [0, {} = {}) (first found on rank {})", spec.name,
+          spec.column_kind, found[(2 * rank) + 1], spec.n_cols_name, spec.n_cols, rank);
+    }
+  }
+  return local;
+}
+
+template <typename T>
+std::vector<T> readGridArray(Mesh* mesh, const std::string& name) {
+  const SourceArray<T> array(mesh, name);
+  return array.read(0, array.size());
+}
+
+template std::vector<int> readGridArray<int>(Mesh*, const std::string&);
+template std::vector<BoutReal> readGridArray<BoutReal>(Mesh*, const std::string&);
+
+std::vector<BoutReal> readLocalValues(Mesh* mesh, const std::string& name,
+                                      const std::vector<int>& indices) {
+  const SourceArray<BoutReal> array(mesh, name);
+  std::vector<BoutReal> result;
+  result.reserve(indices.size());
+  // Values next to each other in the array are read together
+  std::size_t first = 0;
+  while (first < indices.size()) {
+    std::size_t last = first + 1;
+    while (last < indices.size() and indices[last] == indices[last - 1] + 1) {
+      ++last;
+    }
+    const int start = std::max(indices[first], 0);
+    const int end = std::min(indices[last - 1] + 1, array.size());
+    const auto values =
+        start < end ? array.read(start, end - start) : std::vector<BoutReal>{};
+    for (std::size_t i = first; i < last; ++i) {
+      const int offset = indices[i] - start;
+      result.push_back(indices[i] >= start and indices[i] < end ? values[offset] : 0.0);
+    }
+    first = last;
+  }
+  return result;
 }
 
 PetscInt PetscIndexMapping::storedToPetsc(int stored_index) const {
@@ -223,12 +375,11 @@ int PetscOperators::meshGetInt(const std::string& name) const {
 }
 
 PetscOperators::PetscOperators(Mesh* mesh)
-    : mesh(mesh),
-      cell_mapping(std::make_shared<PetscCellMapping>(
-          meshGetField3D(mesh, "cell_number"),
-          meshGetField3D(mesh, "forward_cell_number"),
-          meshGetField3D(mesh, "backward_cell_number"), meshGetInt("total_cells"),
-          mesh->isUnstructured())),
+    : mesh(mesh), cell_mapping(std::make_shared<PetscCellMapping>(
+                      meshGetField3D(mesh, "cell_number"),
+                      meshGetField3D(mesh, "forward_cell_number"),
+                      meshGetField3D(mesh, "backward_cell_number"),
+                      meshGetInt("total_cells"), mesh->isUnstructured())),
       forward_leg_interior_number(meshGetField3D(mesh, "forward_leg_interior_number")),
       forward_leg_boundary_number(meshGetField3D(mesh, "forward_leg_boundary_number")),
       backward_leg_interior_number(meshGetField3D(mesh, "backward_leg_interior_number")),
@@ -254,23 +405,32 @@ PetscOperators::PetscOperators(Mesh* mesh)
     }
   });
 
-  forward_leg_mapping = std::make_shared<PetscLegMapping>(
-      meshGetInt("n_forward_legs"), std::move(local_forward_legs), mesh->isUnstructured());
-  backward_leg_mapping = std::make_shared<PetscLegMapping>(
-      meshGetInt("n_backward_legs"), std::move(local_backward_legs),
-      mesh->isUnstructured());
+  forward_leg_mapping = std::make_shared<PetscLegMapping>(meshGetInt("n_forward_legs"),
+                                                          std::move(local_forward_legs),
+                                                          mesh->isUnstructured());
+  backward_leg_mapping = std::make_shared<PetscLegMapping>(meshGetInt("n_backward_legs"),
+                                                           std::move(local_backward_legs),
+                                                           mesh->isUnstructured());
 }
 
 PetscForwardOperator PetscOperators::forward() const {
+  const CSRSpec spec{
+      "forward",        static_cast<int>(forward_leg_mapping->globalSize()),
+      "n_forward_legs", static_cast<int>(cell_mapping->globalSize()),
+      "total_cells",    "cell index"};
   return PetscForwardOperator(
-      forward_leg_mapping, cell_mapping, meshGetArray<int>("forward_rows"),
-      meshGetArray<int>("forward_columns"), meshGetArray<BoutReal>("forward_weights"));
+      forward_leg_mapping, cell_mapping,
+      readLocalCSR(mesh, spec, forward_leg_mapping->localStoredIndices()));
 }
 
 PetscBackwardOperator PetscOperators::backward() const {
+  const CSRSpec spec{
+      "backward",        static_cast<int>(backward_leg_mapping->globalSize()),
+      "n_backward_legs", static_cast<int>(cell_mapping->globalSize()),
+      "total_cells",     "cell index"};
   return PetscBackwardOperator(
-      backward_leg_mapping, cell_mapping, meshGetArray<int>("backward_rows"),
-      meshGetArray<int>("backward_columns"), meshGetArray<BoutReal>("backward_weights"));
+      backward_leg_mapping, cell_mapping,
+      readLocalCSR(mesh, spec, backward_leg_mapping->localStoredIndices()));
 }
 
 template <typename LegTag>
@@ -512,27 +672,16 @@ BoutReal maxAbs(const LegVector& v) {
 template <typename Operator>
 Operator PetscOperators::readK2Operator(const std::string& direction,
                                         const PetscLegMappingPtr& leg_mapping) const {
-  const auto rows = meshGetArray<int>(fmt::format("k2_{}_rows", direction));
-  const auto columns = meshGetArray<int>(fmt::format("k2_{}_columns", direction));
-  const auto weights = meshGetArray<BoutReal>(fmt::format("k2_{}_weights", direction));
-  const int n_rows = meshGetInt("total_cells");
-  const int n_legs = leg_mapping->globalSize();
-  if (static_cast<int>(rows.size()) != n_rows + 1) {
-    throw BoutException("k2_{}_rows has {} entries, expected total_cells + 1 = {}",
-                        direction, rows.size(), n_rows + 1);
-  }
-  if (columns.size() != weights.size() or rows[0] != 0
-      or rows[n_rows] != static_cast<int>(columns.size())) {
-    throw BoutException("k2_{}_rows/columns/weights are not a consistent CSR matrix",
-                        direction);
-  }
-  for (const int column : columns) {
-    if (column < 0 or column >= n_legs) {
-      throw BoutException("k2_{}_columns: leg index {} outside [0, n_{}_legs = {})",
-                          direction, column, direction, n_legs);
-    }
-  }
-  return Operator(cell_mapping, leg_mapping, rows, columns, weights);
+  // Rows are cells, columns are legs. The checks are collective: all ranks fail
+  // together
+  const CSRSpec spec{fmt::format("k2_{}", direction),
+                     meshGetInt("total_cells"),
+                     "total_cells",
+                     static_cast<int>(leg_mapping->globalSize()),
+                     fmt::format("n_{}_legs", direction),
+                     "leg index"};
+  return Operator(cell_mapping, leg_mapping,
+                  readLocalCSR(mesh, spec, cell_mapping->localStoredIndices()));
 }
 
 bool PetscOperators::Parallel::hasK2() const {
@@ -555,8 +704,7 @@ bool PetscOperators::Parallel::hasK2() const {
   return Div_minus_k2.has_value() and Div_plus_k2.has_value();
 }
 
-void PetscOperators::loadK2(const Parallel& par,
-                            const Parallel::K2Source& source) const {
+void PetscOperators::loadK2(const Parallel& par, const Parallel::K2Source& source) const {
   // The K2 weights contain 1 / dl+- computed by the grid generator from the
   // metric in the grid file (dl = dy * sqrt(g_22), SI units), whereas the
   // leg fluxes use the parallel lengths of this mesh, which may be
@@ -576,8 +724,8 @@ void PetscOperators::loadK2(const Parallel& par,
   dl_file.applyParallelBoundary("parallel_neumann_o1");
   const auto& scale_plus = source.scale_plus;
   const auto& scale_minus = source.scale_minus;
-  const auto length_plus =
-      PetscForwardLegVector::pointwiseMultiply(par.Interp_plus(dl_file), source.inv_dl_plus);
+  const auto length_plus = PetscForwardLegVector::pointwiseMultiply(
+      par.Interp_plus(dl_file), source.inv_dl_plus);
   const auto length_minus = PetscBackwardLegVector::pointwiseMultiply(
       par.Interp_minus(dl_file), source.inv_dl_minus);
 

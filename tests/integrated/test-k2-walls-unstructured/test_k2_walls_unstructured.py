@@ -19,6 +19,11 @@
 # of each y block hold only wall nodes (no evolving cells, no PETSc leg
 # rows); the runtest checks that they do.
 #
+# The matrices (forward and backward, K2, perpendicular operator: 11 of them)
+# that each rank assembles from its own rows of the grid arrays (readLocalCSR)
+# are equal (PETSc MatEqual) to those assembled from the arrays read in full,
+# on 1, 2 (2 x 1) and 4 (2 x 2) ranks.
+#
 # Negative control (temporary source edit, not part of this test): leaving
 # out the wall-cell values of the ranks that hold only wall nodes when the
 # K2 input vectors are built (makePetscCellVector) makes the NXPE = 3 runs
@@ -38,6 +43,8 @@ from zoidberg.unstructured import UnstructuredPoloidalGrid, make_unstructured_gr
 GRID = "grid.fci.nc"
 NY = 8
 REL_TOL = 1e-12  # fixed before the first run
+CSR_MATRICES = 11  # forward, backward, K2 x 2, perpendicular operator x 7
+CSR_SPLITS = ((1, 1), (2, 1), (2, 2))  # np = 1, 2, 4
 SPLITS = ((2, 1), (3, 1), (2, 2), (3, 2))  # (NXPE, NYPE)
 
 
@@ -107,6 +114,29 @@ def run(nxpe, nype):
     return load(path)
 
 
+def check_csr_identity(nxpe, nype):
+    """The matrices made from the rows of each rank equal those made from the
+    arrays read in full"""
+    path = f"data_csr_{nxpe}x{nype}"
+    pathlib.Path(path).mkdir(exist_ok=True)
+    shutil.copy("data/BOUT.inp", path)
+    status, out = launch_safe(
+        f"./test_k2_walls_unstructured -d {path} NXPE={nxpe} csr_identity=true",
+        nproc=nxpe * nype,
+        pipe=True,
+    )
+    pathlib.Path(path, "run.log").write_text(out)
+    assert status == 0, out
+    compared = int(collect("csr_compared", path=path, info=False))
+    different = int(collect("csr_different", path=path, info=False))
+    ok = compared == CSR_MATRICES and different == 0
+    print(
+        f"{nxpe * nype} rank(s): {compared} matrices from the own rows compared with "
+        f"those from the full arrays, {different} differ\t... {'PASS' if ok else 'FAIL'}"
+    )
+    return [] if ok else [f"{nxpe * nype} rank(s): matrices from the own rows"]
+
+
 def load(path):
     """Values per cell number on the evolving and on the wall cells"""
 
@@ -134,7 +164,9 @@ def test_k2_walls_unstructured():
     blocks = kind.reshape(3, -1)
     wall_only = [r for r in range(3) if np.all(blocks[r] > 0)]
     ok = wall_only == [0, 2]
-    print(f"NXPE = 3: ranks {wall_only} hold only wall nodes\t... {'PASS' if ok else 'FAIL'}")
+    print(
+        f"NXPE = 3: ranks {wall_only} hold only wall nodes\t... {'PASS' if ok else 'FAIL'}"
+    )
     if not ok:
         failures.append("wall-only ranks")
 
@@ -142,8 +174,10 @@ def test_k2_walls_unstructured():
     for key, (values, cells) in ref.items():
         ok = len(cells) > 0 and np.all(np.isfinite(values[cells]))
         ok = ok and np.max(np.abs(values[cells])) > 0.0
-        print(f"1 rank: {key[0]} on the {key[1]} cells finite, nonzero\t... "
-              f"{'PASS' if ok else 'FAIL'}")
+        print(
+            f"1 rank: {key[0]} on the {key[1]} cells finite, nonzero\t... "
+            f"{'PASS' if ok else 'FAIL'}"
+        )
         if not ok:
             failures.append(f"1 rank: {key}")
 
@@ -159,10 +193,15 @@ def test_k2_walls_unstructured():
             scale = np.max(np.abs(values[cells]))
             diff = np.max(np.abs(other[cells] - values[cells])) / scale
             ok = diff <= REL_TOL  # also False for NaN
-            print(f"{label}: max rel. difference {diff:.1e} <= {REL_TOL:.0e}\t... "
-                  f"{'PASS' if ok else 'FAIL'}")
+            print(
+                f"{label}: max rel. difference {diff:.1e} <= {REL_TOL:.0e}\t... "
+                f"{'PASS' if ok else 'FAIL'}"
+            )
             if not ok:
                 failures.append(label)
+
+    for nxpe, nype in CSR_SPLITS:
+        failures += check_csr_identity(nxpe, nype)
 
     assert not failures, failures
 

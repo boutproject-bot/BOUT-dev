@@ -18,8 +18,8 @@
 #if BOUT_HAS_PETSC
 #include "bout/petsc_interface.hxx"
 #include "bout/petsc_operators.hxx"
-#include <petscmat.h>
 #include <mpi.h>
+#include <petscmat.h>
 #include <petscvec.h>
 #endif
 
@@ -986,15 +986,6 @@ struct Div_a_Grad_perp_FCI_unstructured::Impl {
 };
 
 namespace {
-template <typename T>
-Array<T> meshGetArray(Mesh* mesh, const std::string& name) {
-  Array<T> result;
-  if (mesh->get(result, name) != 0) {
-    throw BoutException("Div_a_Grad_perp_FCI_unstructured requires array '{}'", name);
-  }
-  return result;
-}
-
 int meshGetInt(Mesh* mesh, const std::string& name) {
   if (not mesh->sourceHasVar(name)) {
     throw BoutException("Div_a_Grad_perp_FCI_unstructured requires integer '{}'", name);
@@ -1151,8 +1142,8 @@ void packGhosted(const PetscCellMappingPtr& mapping,
 }
 
 /// Value k of each cell of an interleaved cell array as a field
-Field3D unpackInterleaved(const PetscCellMappingPtr& mapping, const PetscScalar* x,
-                          int k, const Field3D& prototype) {
+Field3D unpackInterleaved(const PetscCellMappingPtr& mapping, const PetscScalar* x, int k,
+                          const Field3D& prototype) {
   Field3D result{zeroFrom(prototype)};
   mapping->mapLocalField([&](PetscInt row, const Ind3D& i) {
     result[i] = x[(static_cast<std::ptrdiff_t>(interleave) * row) + k];
@@ -1190,15 +1181,17 @@ Div_a_Grad_perp_FCI_unstructured::Div_a_Grad_perp_FCI_unstructured(Mesh* mesh,
 
   // Each face point belongs to the rank that owns its owner cell
   const int n_facepoints = meshGetInt(mesh, "dagp_us_n_facepoints");
-  const auto owner = meshGetArray<int>(mesh, "dagp_us_facepoint_owner");
-  if (owner.size() != n_facepoints) {
-    throw BoutException("dagp_us_facepoint_owner has {} entries, expected {}",
-                        owner.size(), n_facepoints);
-  }
   std::vector<int> local_facepoints;
-  for (int fp = 0; fp < n_facepoints; ++fp) {
-    if (cells->ownsStored(owner[fp])) {
-      local_facepoints.push_back(fp);
+  {
+    const auto owner = readGridArray<int>(mesh, "dagp_us_facepoint_owner");
+    if (static_cast<int>(owner.size()) != n_facepoints) {
+      throw BoutException("dagp_us_facepoint_owner has {} entries, expected {}",
+                          owner.size(), n_facepoints);
+    }
+    for (int fp = 0; fp < n_facepoints; ++fp) {
+      if (cells->ownsStored(owner[fp])) {
+        local_facepoints.push_back(fp);
+      }
     }
   }
   // Same inode setting as the cell space (see PetscIndexMapping::noInodes)
@@ -1210,83 +1203,52 @@ Div_a_Grad_perp_FCI_unstructured::Div_a_Grad_perp_FCI_unstructured(Mesh* mesh,
   // be smaller than the cell space. Face-point columns must match exactly.
   // Each matrix has a row for every face point or cell (assembleFromCSR
   // would leave rows beyond the rows array empty), is a consistent CSR
-  // matrix, and has its columns in [0, ncols). The grid data are the same
-  // on every processor, so all fail together.
-  const auto read = [&](const std::string& name, int max_ncols, bool exact,
-                        int n_rows, const std::string& n_rows_name) {
+  // matrix, and has its columns in [0, ncols). Only the rows of this rank are
+  // read (readLocalCSR); all ranks fail together.
+  // The matrices are made one at a time, so that the rows of only one are in
+  // memory.
+  const int n_cells = static_cast<int>(cells->globalSize());
+  const auto read = [&](const std::string& name, int max_ncols, bool exact, int n_rows,
+                        const std::string& n_rows_name,
+                        const PetscIndexMapping& row_mapping) {
     const int ncols = meshGetInt(mesh, name + "_ncols");
     if (ncols > max_ncols or (exact and ncols != max_ncols)) {
       throw BoutException("{}_ncols = {} does not match the grid ({})", name, ncols,
                           max_ncols);
     }
-    auto rows = meshGetArray<int>(mesh, name + "_rows");
-    auto columns = meshGetArray<int>(mesh, name + "_columns");
-    auto weights = meshGetArray<BoutReal>(mesh, name + "_weights");
-    if (static_cast<int>(rows.size()) != n_rows + 1) {
-      throw BoutException("{}_rows has {} entries, expected {} + 1 = {}", name,
-                          rows.size(), n_rows_name, n_rows + 1);
-    }
-    bool consistent = columns.size() == weights.size() and rows[0] == 0
-                      and rows[n_rows] == static_cast<int>(columns.size());
-    for (int row = 0; consistent and row < n_rows; ++row) {
-      consistent = rows[row] <= rows[row + 1];
-    }
-    if (not consistent) {
-      throw BoutException("{}_rows/columns/weights are not a consistent CSR matrix",
-                          name);
-    }
-    for (const int column : columns) {
-      if (column < 0 or column >= ncols) {
-        throw BoutException("{}_columns: column index {} outside [0, {}_ncols = {})",
-                            name, column, name, ncols);
-      }
-    }
-    return std::make_tuple(rows, columns, weights);
+    return readLocalCSR(mesh, CSRSpec{name, n_rows, n_rows_name, ncols, name + "_ncols"},
+                        row_mapping.localStoredIndices());
   };
-  const auto read_face_rows = [&](const std::string& name, int max_ncols, bool exact) {
-    return read(name, max_ncols, exact, n_facepoints, "dagp_us_n_facepoints");
+  // Cells of the matrix -> face points
+  const auto face_rows = [&](const std::string& name, int max_ncols, bool exact) {
+    return PetscCellToFacePointOperator(
+        faces, cells,
+        read(name, max_ncols, exact, n_facepoints, "dagp_us_n_facepoints", *faces));
   };
-
-  const int n_cells = static_cast<int>(cells->globalSize());
-  const auto read_cell_rows = [&](const std::string& name, int max_ncols, bool exact) {
-    return read(name, max_ncols, exact, n_cells, "total_cells");
+  // Face points -> cells
+  const auto cell_rows = [&](const std::string& name, int max_ncols, bool exact) {
+    return PetscFacePointToCellOperator(
+        cells, faces, read(name, max_ncols, exact, n_cells, "total_cells", *cells));
   };
-  auto [grad_rows, grad_cols, grad_weights] =
-      read_face_rows("dagp_us_gradp", n_cells, false);
-  auto [value_rows, value_cols, value_weights] =
-      read_face_rows("dagp_us_value", n_cells, false);
-  auto [div_rows, div_cols, div_weights] =
-      read_cell_rows("dagp_us_div", n_facepoints, true);
 
   // The grid data are in metres; convert to normalised units as the
   // structured operator does (its volume is divided by rho_s0^2)
-  impl = std::make_unique<Impl>(Impl{
-      ops, PetscCellToFacePointOperator(faces, cells, grad_rows, grad_cols, grad_weights),
-      PetscCellToFacePointOperator(faces, cells, value_rows, value_cols, value_weights),
-      PetscFacePointToCellOperator(cells, faces, div_rows, div_cols, div_weights)
-          * SQ(rho_s0),
-      std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt});
+  impl = std::make_unique<Impl>(
+      Impl{ops, face_rows("dagp_us_gradp", n_cells, false),
+           face_rows("dagp_us_value", n_cells, false),
+           cell_rows("dagp_us_div", n_facepoints, true) * SQ(rho_s0), std::nullopt,
+           std::nullopt, std::nullopt, std::nullopt, std::nullopt});
   impl->single_pass = single_pass;
 
   if (mesh->sourceHasVar("dagp_us_left_rows")) {
-    auto [l_rows, l_cols, l_weights] = read_face_rows("dagp_us_left", n_cells, false);
-    auto [r_rows, r_cols, r_weights] = read_face_rows("dagp_us_right", n_cells, false);
-    impl->left.emplace(faces, cells, l_rows, l_cols, l_weights);
-    impl->right.emplace(faces, cells, r_rows, r_cols, r_weights);
+    impl->left.emplace(face_rows("dagp_us_left", n_cells, false));
+    impl->right.emplace(face_rows("dagp_us_right", n_cells, false));
   }
   if (mesh->sourceHasVar("dagp_us_flowR_rows")) {
-    auto [fr_rows, fr_cols, fr_weights] =
-        read_cell_rows("dagp_us_flowR", n_facepoints, true);
-    auto [fz_rows, fz_cols, fz_weights] =
-        read_cell_rows("dagp_us_flowZ", n_facepoints, true);
     // Flux vector in normalised units: one length scale (rho_s0) fewer
     // than the divergence
-    impl->flowR.emplace(
-        PetscFacePointToCellOperator(cells, faces, fr_rows, fr_cols, fr_weights)
-        * rho_s0);
-    impl->flowZ.emplace(
-        PetscFacePointToCellOperator(cells, faces, fz_rows, fz_cols, fz_weights)
-        * rho_s0);
+    impl->flowR.emplace(cell_rows("dagp_us_flowR", n_facepoints, true) * rho_s0);
+    impl->flowZ.emplace(cell_rows("dagp_us_flowZ", n_facepoints, true) * rho_s0);
   }
 }
 
@@ -1401,10 +1363,9 @@ std::vector<Field3D> Div_a_Grad_perp_FCI_unstructured::apply(
     impl->gradient(*terms[i].f);
     for (std::size_t j = i; j < n; ++j) {
       if (not done[j] and terms[j].f == terms[i].f) {
-        result[j] = impl->fromGradient(
-            terms[j].a, *terms[j].f, upwinding,
-            flow_x != nullptr ? &(*flow_x)[j] : nullptr,
-            flow_z != nullptr ? &(*flow_z)[j] : nullptr);
+        result[j] = impl->fromGradient(terms[j].a, *terms[j].f, upwinding,
+                                       flow_x != nullptr ? &(*flow_x)[j] : nullptr,
+                                       flow_z != nullptr ? &(*flow_z)[j] : nullptr);
         done[j] = true;
       }
     }
@@ -1534,11 +1495,11 @@ Field3D Div_a_Grad_perp_FCI_unstructured::operator()(
   throw BoutException("Compile BOUT++ with PETSc to run on unstructured meshes!");
 }
 
-std::vector<Field3D> Div_a_Grad_perp_FCI_unstructured::apply(
-    [[maybe_unused]] const std::vector<Term>& terms,
-    [[maybe_unused]] std::vector<Field3D>* flow_x,
-    [[maybe_unused]] std::vector<Field3D>* flow_z,
-    [[maybe_unused]] bool upwinding) const {
+std::vector<Field3D>
+Div_a_Grad_perp_FCI_unstructured::apply([[maybe_unused]] const std::vector<Term>& terms,
+                                        [[maybe_unused]] std::vector<Field3D>* flow_x,
+                                        [[maybe_unused]] std::vector<Field3D>* flow_z,
+                                        [[maybe_unused]] bool upwinding) const {
   throw BoutException("Compile BOUT++ with PETSc to run on unstructured meshes!");
 }
 #endif
