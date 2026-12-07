@@ -88,7 +88,28 @@ void readGroup(const std::string& filename, const NcGroup& group, Options& resul
       break;
     }
     case 1: {
-      if (var_type == ncDouble or var_type == ncFloat) {
+      const bool is_real = var_type == ncDouble or var_type == ncFloat;
+      if (file and (is_real or var_type == ncInt or var_type == ncShort)) {
+        // Read the values only when used, and only the range used
+        const auto size = dims[0].getSize();
+        if (size > INT_MAX) {
+          throw BoutException("BadCast {} > {}", size, INT_MAX);
+        }
+        if (is_real) {
+          result[var_name] = Array<double>{};
+        } else {
+          result[var_name] = Array<int>{};
+        }
+        result[var_name].setLazyShape({static_cast<int>(size)});
+        // Copy file, so that the file is not closed while it may be read
+        const auto read = [file, var](int start, int count, auto* out) {
+          const std::vector<size_t> index{static_cast<size_t>(start)};
+          const std::vector<size_t> counts{static_cast<size_t>(count)};
+          var.getVar(index, counts, out);
+        };
+        result[var_name].setLazyLoad1D(
+            std::make_shared<const Options::LazyLoad1D>(Options::LazyLoad1D{read, read}));
+      } else if (is_real) {
         Array<double> value(static_cast<int>(dims[0].getSize()));
         var.getVar(value.begin());
         result[var_name] = value;

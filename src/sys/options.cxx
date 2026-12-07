@@ -28,6 +28,7 @@
 #include <set>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -57,6 +58,7 @@ Options Options::copy() const {
   result.is_section = is_section;
   result.value_used = value_used;
   result.lazyLoad = lazyLoad;
+  result.lazyLoad1D = lazyLoad1D;
   result.lazy_shape = lazy_shape;
 
   // Recursively copy children
@@ -73,7 +75,7 @@ Options::Options(Options&& other) noexcept
       parent_instance(other.parent_instance), full_name(std::move(other.full_name)),
       is_section(other.is_section), children(std::move(other.children)),
       value_used(other.value_used), lazyLoad(std::move(other.lazyLoad)),
-      lazy_shape(std::move(other.lazy_shape)) {
+      lazyLoad1D(std::move(other.lazyLoad1D)), lazy_shape(std::move(other.lazy_shape)) {
 
   // Ensure that this is the parent of all children,
   // otherwise will point to the original Options instance
@@ -244,6 +246,7 @@ Options& Options::operator=(const Options& other) {
   children = other.children;
   value_used = other.value_used;
   lazyLoad = other.lazyLoad;
+  lazyLoad1D = other.lazyLoad1D;
   lazy_shape = other.lazy_shape;
 
   // Ensure that this is the parent of all children,
@@ -267,6 +270,7 @@ Options& Options::operator=(Options&& other) noexcept {
   children = std::move(other.children);
   value_used = other.value_used;
   lazyLoad = std::move(other.lazyLoad);
+  lazyLoad1D = std::move(other.lazyLoad1D);
   lazy_shape = std::move(other.lazy_shape);
 
   size_t len = other.full_name.size();
@@ -1114,12 +1118,72 @@ Options::ValueType Options::getLoadedValue() const {
   if (is_loaded()) {
     return value;
   }
+  if (lazyLoad1D != nullptr) {
+    const int size = lazy_shape.at(0);
+    const auto toArray = [](const auto& values) {
+      Array<typename std::decay_t<decltype(values)>::value_type> result(
+          static_cast<int>(values.size()));
+      std::copy(values.begin(), values.end(), result.begin());
+      return result;
+    };
+    if (bout::utils::holds_alternative<Array<int>>(value)) {
+      return toArray(getRange<int>(0, size));
+    }
+    return toArray(getRange<BoutReal>(0, size));
+  }
   if (lazy_shape.size() != 3) {
     throw BoutException("Option {:s}: cannot load data of shape {}", full_name,
                         lazy_shape);
   }
   return doLazyLoad(0, lazy_shape[0] - 1, 0, lazy_shape[1] - 1, 0, lazy_shape[2] - 1);
 }
+
+template <typename T>
+std::vector<T> Options::getRange(int start, int count) const {
+  static_assert(std::is_same_v<T, int> or std::is_same_v<T, BoutReal>,
+                "Options::getRange is only for int and BoutReal");
+  if (is_section) {
+    throw BoutException(_f("Option {:s} has no value"), full_name);
+  }
+  const std::vector<int> shape = getShape();
+  const bool is_array = bout::utils::holds_alternative<Array<int>>(value)
+                        or bout::utils::holds_alternative<Array<BoutReal>>(value);
+  if (not is_array or shape.size() != 1) {
+    throw BoutException("Option {:s} is not a 1D array", full_name);
+  }
+  if (start < 0 or count < 0 or start + count > shape[0]) {
+    throw BoutException("Range [{:d}, {:d}) is outside option {:s} of size {:d}", start,
+                        start + count, full_name, shape[0]);
+  }
+  value_used = true;
+
+  std::vector<T> result(count);
+  if (count == 0) {
+    return result;
+  }
+  if (lazyLoad1D != nullptr) {
+    if constexpr (std::is_same_v<T, int>) {
+      lazyLoad1D->read_int(start, count, result.data());
+    } else {
+      lazyLoad1D->read_real(start, count, result.data());
+    }
+    return result;
+  }
+  bout::utils::visit(
+      [&](const auto& stored) {
+        using Stored = std::decay_t<decltype(stored)>;
+        if constexpr (std::is_same_v<Stored, Array<int>>
+                      or std::is_same_v<Stored, Array<BoutReal>>) {
+          std::transform(std::begin(stored) + start, std::begin(stored) + start + count,
+                         result.begin(), [](auto x) { return static_cast<T>(x); });
+        }
+      },
+      value);
+  return result;
+}
+
+template std::vector<int> Options::getRange<int>(int start, int count) const;
+template std::vector<BoutReal> Options::getRange<BoutReal>(int start, int count) const;
 
 void Options::recursively_update_names(size_t len, const std::string& new_prefix) {
   full_name.replace(0, len, new_prefix);

@@ -362,6 +362,79 @@ auto toVector(const Container& container) {
 }
 } // namespace
 
+TEST_F(OptionsNetCDFTest, LazyReadArrayInt) {
+  {
+    Options options{{"array", testArrayInt()}};
+    OptionsIO::create(filename)->write(options);
+  }
+
+  Options data = OptionsIO::create(filename)->read();
+
+  EXPECT_TRUE(data.isSet("array"));
+  EXPECT_FALSE(data["array"].is_loaded());
+  EXPECT_EQ(data["array"].getShape(), std::vector<int>{6});
+  EXPECT_EQ(toVector(data["array"].as<Array<int>>()), toVector(testArrayInt()));
+  // Still not loaded: every use reads from the file
+  EXPECT_FALSE(data["array"].is_loaded());
+}
+
+TEST_F(OptionsNetCDFTest, LazyReadArrayBoutReal) {
+  {
+    Options options{{"array", testArrayReal()}};
+    OptionsIO::create(filename)->write(options);
+  }
+
+  Options data = OptionsIO::create(filename)->read();
+
+  EXPECT_FALSE(data["array"].is_loaded());
+  EXPECT_EQ(data["array"].getShape(), std::vector<int>{6});
+  EXPECT_EQ(toVector(data["array"].as<Array<BoutReal>>()), toVector(testArrayReal()));
+}
+
+TEST_F(OptionsNetCDFTest, EagerReadArray) {
+  {
+    Options options{{"array", testArrayInt()}};
+    OptionsIO::create(filename)->write(options);
+  }
+
+  Options data = OptionsIO::create(filename)->read(false);
+
+  EXPECT_TRUE(data["array"].is_loaded());
+  EXPECT_EQ(toVector(data["array"].as<Array<int>>()), toVector(testArrayInt()));
+}
+
+TEST_F(OptionsNetCDFTest, LazyReadRange) {
+  {
+    Options options{{"array", testArrayInt()}, {"array_real", testArrayReal()}};
+    OptionsIO::create(filename)->write(options);
+  }
+
+  for (const bool lazy : {true, false}) {
+    Options data = OptionsIO::create(filename)->read(lazy);
+    EXPECT_EQ(data["array"].is_loaded(), not lazy);
+
+    EXPECT_EQ(data["array"].getRange<int>(1, 3), (std::vector<int>{1, 4, 1}));
+    EXPECT_EQ(data["array"].getRange<int>(0, 6), toVector(testArrayInt()));
+    EXPECT_EQ(data["array"].getRange<int>(5, 1), std::vector<int>{9});
+    EXPECT_TRUE(data["array"].getRange<int>(6, 0).empty());
+    EXPECT_EQ(data["array"].getRange<BoutReal>(2, 2), (std::vector<BoutReal>{4.0, 1.0}));
+    EXPECT_EQ(data["array_real"].getRange<BoutReal>(1, 2),
+              (std::vector<BoutReal>{-1.0, 7.25}));
+
+    EXPECT_THROW(data["array"].getRange<int>(4, 3), BoutException);
+    EXPECT_THROW(data["array"].getRange<int>(-1, 2), BoutException);
+    EXPECT_THROW(data["array"].getRange<int>(0, -1), BoutException);
+    // Reading a range does not load the array
+    EXPECT_EQ(data["array"].is_loaded(), not lazy);
+  }
+}
+
+TEST_F(OptionsNetCDFTest, GetRangeNotArray) {
+  Options options{{"int", 3}, {"tensor", testTensorInt()}};
+  EXPECT_THROW(options["int"].getRange<int>(0, 1), BoutException);
+  EXPECT_THROW(options["tensor"].getRange<int>(0, 1), BoutException);
+}
+
 TEST_F(OptionsNetCDFTest, LazyReadAsTensor) {
   {
     Options options{{"tensor", testTensorReal()}};

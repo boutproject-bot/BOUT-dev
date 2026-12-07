@@ -862,10 +862,23 @@ public:
     ASSERT1(lazyLoad != nullptr);
     return (*lazyLoad)(xstart, xend, ystart, yend, zstart, zend);
   }
+  /// Delayed loading of 1D arrays: read \p count values, starting at
+  /// index \p start, into \p out
+  struct LazyLoad1D {
+    std::function<void(int start, int count, int* out)> read_int;
+    std::function<void(int start, int count, BoutReal* out)> read_real;
+  };
+  void setLazyLoad1D(std::shared_ptr<const LazyLoad1D> func) {
+    lazyLoad1D = std::move(func);
+  }
+  /// Get values [start, start + count) of a 1D array (T is int or
+  /// BoutReal). If the array is not loaded, only these values are read
+  template <typename T>
+  std::vector<T> getRange(int start, int count) const;
   /// Some backends support to only read the data when needed.  This
   /// allows to check whether the data is loaded, or whether it needs
-  /// to be loaded by doLazyLoad.
-  bool is_loaded() const { return lazyLoad == nullptr; }
+  /// to be loaded by doLazyLoad or getRange.
+  bool is_loaded() const { return lazyLoad == nullptr and lazyLoad1D == nullptr; }
   /// Get the shape of the value
   std::vector<int> getShape() const;
   void setLazyShape(std::vector<int> shape) { lazy_shape = std::move(shape); }
@@ -886,6 +899,8 @@ private:
 
   // Function to load data
   lazyLoadFunction lazyLoad{nullptr};
+  // Functions to load ranges of 1D arrays
+  std::shared_ptr<const LazyLoad1D> lazyLoad1D{nullptr};
   // Shape of underlying data
   std::vector<int> lazy_shape;
 
@@ -903,6 +918,7 @@ private:
     is_section = false;
     // The value replaces any data still to be loaded
     lazyLoad = nullptr;
+    lazyLoad1D = nullptr;
     lazy_shape.clear();
   }
 
