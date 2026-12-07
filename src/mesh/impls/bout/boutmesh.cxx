@@ -510,6 +510,12 @@ int BoutMesh::load() {
   // MXG) can otherwise fail there first on several ranks, with an error that
   // does not mention wall_layout. Structured meshes are not affected.
   wallLayout();
+  // Likewise refuse a wall_placement other than 0 or 1 (unstructured grids)
+  wallPlacement();
+  // Unstructured grids store the nodes of each poloidal plane along x
+  if (isUnstructured() and nz != 1) {
+    throw BoutException("unstructured grids must have nz = 1 (found nz = {:d})", nz);
+  }
 
   // Get guard cell sizes
   // Try to read from grid file first, then if not found
@@ -3454,6 +3460,10 @@ void BoutMesh::outputVars(Options& output_options) {
   output_options["jyseps2_1"].force(jyseps2_1, "BoutMesh");
   output_options["jyseps2_2"].force(jyseps2_2, "BoutMesh");
   output_options["ny_inner"].force(ny_inner, "BoutMesh");
+  if (isUnstructured()) {
+    // Checked when restarting (Mesh::checkRestartWallPlacement)
+    output_options["wall_placement"].force(wallPlacement(), "BoutMesh");
+  }
 
   getCoordinates()->outputVars(output_options);
 

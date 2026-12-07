@@ -1,0 +1,16 @@
+# Refusals on unstructured meshes (grid made by runtest)
+
+f = sin(6.283185307179586 * gridvar:R) * cos(6.283185307179586 * gridvar:Z) + 0.1 * y
+
+[input:grid_variables]
+R = field3d
+Z = field3d
+
+[mesh]
+file = "grid.fci.nc"
+
+[mesh:paralleltransform]
+type = fci
+
+[mesh:paralleltransform:xzinterpolation]
+type = precomputed

@@ -99,6 +99,7 @@ void PhysicsModel::initialise(Solver* s) {
 
   if (restarting) {
     restart_options = restart_file->read(false);
+    mesh->checkRestartWallPlacement(restart_options);
   }
 
   // Call user init code to specify evolving variables
