@@ -1119,17 +1119,21 @@ Options::ValueType Options::getLoadedValue() const {
     return value;
   }
   if (lazyLoad1D != nullptr) {
+    // Read straight into the Array, so that only one copy of the data exists
     const int size = lazy_shape.at(0);
-    const auto toArray = [](const auto& values) {
-      Array<typename std::decay_t<decltype(values)>::value_type> result(
-          static_cast<int>(values.size()));
-      std::copy(values.begin(), values.end(), result.begin());
-      return result;
-    };
+    value_used = true;
     if (bout::utils::holds_alternative<Array<int>>(value)) {
-      return toArray(getRange<int>(0, size));
+      Array<int> result(size);
+      if (size > 0) {
+        lazyLoad1D->read_int(0, size, result.begin());
+      }
+      return result;
     }
-    return toArray(getRange<BoutReal>(0, size));
+    Array<BoutReal> result(size);
+    if (size > 0) {
+      lazyLoad1D->read_real(0, size, result.begin());
+    }
+    return result;
   }
   if (lazy_shape.size() != 3) {
     throw BoutException("Option {:s}: cannot load data of shape {}", full_name,
@@ -1160,9 +1164,11 @@ std::vector<T> Options::getRange(int start, int count) const {
   if (not is_array or shape.size() != 1) {
     throw BoutException("Option {:s} is not a 1D array", full_name);
   }
-  if (start < 0 or count < 0 or start + count > shape[0]) {
-    throw BoutException("Range [{:d}, {:d}) is outside option {:s} of size {:d}", start,
-                        start + count, full_name, shape[0]);
+  // count > shape[0] - start, rather than start + count > shape[0]: no int overflow
+  if (start < 0 or count < 0 or count > shape[0] - start) {
+    throw BoutException(
+        "Range of {:d} values from {:d} is outside option {:s} of size {:d}", count,
+        start, full_name, shape[0]);
   }
   value_used = true;
 

@@ -181,7 +181,10 @@ public:
   /// Get \p len values of a 1D array from the input source, starting at
   /// index \p offset. Grid files read only these values
   ///
-  /// @returns zero if successful, non-zero on failure
+  /// @returns zero if successful, non-zero on failure. Can throw BoutException
+  /// if the range is not inside the array (std::vector<int>), or if the
+  /// variable is not a 1D array. If the range is not inside the array,
+  /// std::vector<BoutReal> prints a warning and returns non-zero
   int get(std::vector<int>& var, const std::string& name, int len, int offset = 0);
   int get(std::vector<BoutReal>& var, const std::string& name, int len, int offset = 0);
 

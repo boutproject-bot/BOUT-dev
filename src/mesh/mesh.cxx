@@ -247,8 +247,7 @@ int Mesh::get(std::vector<int>& var, const std::string& name, int len, int offse
   return source->get(this, var, name, len, offset) ? 0 : 1;
 }
 
-int Mesh::get(std::vector<BoutReal>& var, const std::string& name, int len,
-              int offset) {
+int Mesh::get(std::vector<BoutReal>& var, const std::string& name, int len, int offset) {
   if (source == nullptr) {
     return 1;
   }

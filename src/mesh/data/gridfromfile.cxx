@@ -498,7 +498,10 @@ bool GridFile::get([[maybe_unused]] Mesh* m, [[maybe_unused]] std::vector<int>& 
     return false;
   }
 
-  checkRange(name, len, offset);
+  if (not isInRange(name, len, offset)) {
+    throw BoutException("{} has length {}. Expected {} elements + {} offset", name,
+                        arraySize(name), len, offset);
+  }
   // Arrays read lazily are read only in this range
   var = data[name].getRange<int>(offset, len);
   return true;
@@ -511,19 +514,27 @@ bool GridFile::get(Mesh* UNUSED(m), std::vector<BoutReal>& var, const std::strin
     return false;
   }
 
-  checkRange(name, len, offset);
+  // Not an error for the caller: the array may be shorter than the grid, and
+  // not be used (e.g. ShiftAngle without twist-shift). Report it as not found
+  if (not isInRange(name, len, offset)) {
+    output_warn.write("\tWARNING: {:s} has length {:d}. Expected {:d} elements + {:d} "
+                      "offset. Not read\n",
+                      name, arraySize(name), len, offset);
+    return false;
+  }
   // Arrays read lazily are read only in this range
   var = data[name].getRange<BoutReal>(offset, len);
   return true;
 }
 
-void GridFile::checkRange(const std::string& name, int len, int offset) const {
+int GridFile::arraySize(const std::string& name) const {
   const std::vector<int> shape = data[name].getShape();
-  const int size = shape.size() == 1 ? shape[0] : 0;
-  if (offset < 0 or len < 0 or size < len + offset) {
-    throw BoutException("{} has length {}. Expected {} elements + {} offset", name, size,
-                        len, offset);
-  }
+  return shape.size() == 1 ? shape[0] : 0;
+}
+
+bool GridFile::isInRange(const std::string& name, int len, int offset) const {
+  // len > size - offset, rather than size < len + offset: no integer overflow
+  return offset >= 0 and len >= 0 and len <= arraySize(name) - offset;
 }
 
 bool GridFile::hasXBoundaryGuards(Mesh* m) {

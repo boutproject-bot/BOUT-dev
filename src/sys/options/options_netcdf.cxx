@@ -666,8 +666,7 @@ void writeGroup(const Options& options, NcGroup group,
           count_index[0] = 1; // Writing one record
 
           // Put the data into the variable
-          bout::utils::visit(NcPutVarCountVisitor(var, start_index, count_index),
-                             value);
+          bout::utils::visit(NcPutVarCountVisitor(var, start_index, count_index), value);
 
           // We've just written a new time slice, so we need to update
           // the attribute to track it

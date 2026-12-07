@@ -851,7 +851,9 @@ public:
   static std::string getDefaultSource();
 
   /// API for delayed loading of data from the grid file
-  /// Currently only for 3D data
+  /// For 3D data (lazyLoadFunction) and 1D arrays (LazyLoad1D). A lazily
+  /// read tree keeps its file open while it, or a copy, is alive, so the
+  /// file cannot be written to meanwhile; read with lazy = false for that.
   /// Copies of an Options share the function. Setting a value removes it
   using lazyLoadFunction = std::shared_ptr<const std::function<Tensor<BoutReal>(
       int xstart, int xend, int ystart, int yend, int zstart, int zend)>>;

@@ -156,8 +156,10 @@ private:
   int grid_yguards{0};
   int ny_inner{0};
 
-  /// Throw if [offset, offset + len) is not inside the 1D array \p name
-  void checkRange(const std::string& name, int len, int offset) const;
+  /// Length of the 1D array \p name; zero if it is not a 1D array
+  int arraySize(const std::string& name) const;
+  /// Is [offset, offset + len) inside the 1D array \p name?
+  bool isInRange(const std::string& name, int len, int offset) const;
 
   bool readgrid_3dvar_fft(Mesh* m, const std::string& name, int yread, int ydest,
                           int ysize, int xread, int xdest, int xsize, Field3D& var);

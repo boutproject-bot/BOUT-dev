@@ -16,6 +16,7 @@
 
 using bout::OptionsIO;
 
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -425,6 +426,9 @@ TEST_F(OptionsNetCDFTest, LazyReadRange) {
     EXPECT_THROW(data["array"].getRange<int>(4, 3), BoutException);
     EXPECT_THROW(data["array"].getRange<int>(-1, 2), BoutException);
     EXPECT_THROW(data["array"].getRange<int>(0, -1), BoutException);
+    // start + count would overflow
+    EXPECT_THROW(data["array"].getRange<int>(2, std::numeric_limits<int>::max()),
+                 BoutException);
     // Reading a range does not load the array
     EXPECT_EQ(data["array"].is_loaded(), not lazy);
   }
@@ -504,6 +508,38 @@ TEST_F(OptionsNetCDFTest, LazyReadCopy) {
   EXPECT_EQ(toVector(move_assigned.as<Tensor<BoutReal>>()), toVector(testTensorReal()));
 }
 
+TEST_F(OptionsNetCDFTest, LazyReadCopyAssign) {
+  {
+    Options options{{"tensor", testTensorReal()}, {"array", testArrayInt()}};
+    OptionsIO::create(filename)->write(options);
+  }
+
+  Options data = OptionsIO::create(filename)->read();
+
+  // Copy assignment, as in out["x"] = grid["x"]. It is deprecated, but still used
+  Options tensor_assigned;
+  Options array_assigned;
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+  tensor_assigned = data["tensor"];
+  array_assigned = data["array"];
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+
+  EXPECT_FALSE(tensor_assigned.is_loaded());
+  EXPECT_EQ(tensor_assigned.getShape(), (std::vector<int>{6, 3, 4}));
+  EXPECT_EQ(toVector(tensor_assigned.as<Tensor<BoutReal>>()), toVector(testTensorReal()));
+  EXPECT_EQ(toVector(tensor_assigned.doLazyLoad(0, 5, 0, 2, 0, 3)),
+            toVector(testTensorReal()));
+  EXPECT_FALSE(array_assigned.is_loaded());
+  EXPECT_EQ(array_assigned.getShape(), std::vector<int>{6});
+  EXPECT_EQ(toVector(array_assigned.as<Array<int>>()), toVector(testArrayInt()));
+  EXPECT_EQ(array_assigned.getRange<int>(1, 3), (std::vector<int>{1, 4, 1}));
+}
+
 TEST_F(OptionsNetCDFTest, LazyReadAssignValue) {
   {
     Options options{{"tensor", testTensorReal()}, {"array", testArrayInt()}};
@@ -570,7 +606,15 @@ TEST_F(OptionsNetCDFTest, GridFileRange) {
 
   EXPECT_NE(localmesh.get(ints, "missing", 1, 0), 0);
   EXPECT_THROW(localmesh.get(ints, "array", 3, 4), BoutException);
-  EXPECT_THROW(localmesh.get(reals, "array_real", 7, 0), BoutException);
+  EXPECT_THROW(localmesh.get(ints, "array", 2, std::numeric_limits<int>::max()),
+               BoutException);
+
+  // The BoutReal version, as the int version, is not read outside the array. It
+  // returns non-zero, as if not found, rather than throwing
+  EXPECT_NE(localmesh.get(reals, "array_real", 7, 0), 0);
+  EXPECT_NE(localmesh.get(reals, "array_real", 2, std::numeric_limits<int>::max()), 0);
+  EXPECT_EQ(localmesh.get(reals, "array_real", 6, 0), 0);
+  EXPECT_EQ(reals.size(), 6);
 }
 
 #endif // BOUT_HAS_NETCDF
