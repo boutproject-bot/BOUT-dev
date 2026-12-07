@@ -816,8 +816,9 @@ F_NR, F_NP = 3, 5
 G_CORE = 0.7  # [g] bndry_core in data/BOUT.inp
 
 
-def write_faces(name):
-    """A flat-cell grid file (variables us_*). Returns its variables."""
+def write_faces(name, exb=False):
+    """A flat-cell grid file (variables us_*), with the geometry of the faces
+    for the E x B flow if asked. Returns its variables."""
     rng = np.random.default_rng(5)
     ncells = F_NR * F_NP
     cells = rng.permutation(ncells).reshape(F_NR, F_NP)
@@ -858,6 +859,13 @@ def write_faces(name):
         v[f"us_face_{var}"] = np.array([f[k] for f in faces])
     v["us_face_tperp"] = 0.5 * v["us_face_tiso"]
     v["us_face_B"] = 1.5 + rng.random(len(faces))
+    if exb:
+        angle = 2 * np.pi * rng.random(len(faces))
+        v["us_face_nR"], v["us_face_nZ"] = np.cos(angle), np.sin(angle)
+        v["us_face_length"] = 0.1 + 0.2 * rng.random(len(faces))
+        v["us_face_Bp"] = 0.2 + 0.3 * rng.random(len(faces))
+        angle = 2 * np.pi * rng.random(nall)
+        v["us_bR"], v["us_bZ"] = 0.1 * np.cos(angle), 0.1 * np.sin(angle)
     with Dataset(name, "w") as d:
         d.createDimension("us_cell", nall)
         d.createDimension("us_face", len(faces))
@@ -1102,4 +1110,124 @@ def test_shiftedmap_laplace():
                 print(f"{label}, {nproc} rank(s): {var} differs by {error:.2e}")
                 if error > 1e-10:
                     failures.append(f"{label}, {nproc} rank(s): {var}: {error:.2e}")
+    assert not failures, failures
+
+
+def exb_advection(flat, ncolumns, n, phi, boundary_flux):
+    """Div(n b x Grad(phi) / B) on the list for fields [cell, z] that hold
+    the values of the boundary cells too: for each face its coefficient
+    times the difference in z of the potential on the face, with n from the
+    cell the flow leaves. Written with numpy's transforms."""
+    k = np.arange(NZ // 2 + 1)  # the z length is 2 pi
+    boundary = flat["xmap_boundary"]
+
+    def above(f):
+        return np.roll(f, -1, axis=1)
+
+    def below(f):
+        return np.roll(f, 1, axis=1)
+
+    own_up, own_down = 0.5 * (phi + above(phi)), 0.5 * (phi + below(phi))
+    out = np.zeros(n.shape)
+    up, down = np.zeros(n.shape), np.zeros(n.shape)
+    names = ("inner", "outer", "forward", "backward")
+    for name, (nb, has, _, _, angle) in zip(names, stored_neighbours(flat, ncolumns)):
+        coef = np.where(has, flat[f"xmap_{name}_exb"], 0.0)
+        if not boundary_flux:
+            coef = np.where(boundary[nb] != 0, 0.0, coef)
+        # The neighbour along the field at the toroidal angle the field reaches
+        phase = np.exp(1j * k * angle[:, None])
+        phi_s = np.fft.irfft(np.fft.rfft(phi[nb], axis=1) * phase, NZ, axis=1)
+        n_s = np.fft.irfft(np.fft.rfft(n[nb], axis=1) * phase, NZ, axis=1)
+        face_up = 0.25 * (phi + above(phi) + phi_s + above(phi_s))
+        face_down = 0.25 * (phi + below(phi) + phi_s + below(phi_s))
+        flow = coef[:, None] * (face_up - face_down)
+        out += flow * np.where(flow > 0, n, n_s)
+        up -= coef[:, None] * (face_up - own_up)
+        down -= coef[:, None] * (face_down - own_down)
+    out += up * np.where(up > 0, n, above(n)) - down * np.where(down > 0, below(n), n)
+    return out / (flat["J"] * 2 * np.pi / NZ)[:, None]
+
+
+def test_shiftedmap_exb():
+    """E x B advection on a list of cells with a coefficient for each face"""
+    shiftedmap = pytest.importorskip("zoidberg.shiftedmap")
+    if not hasattr(shiftedmap, "recast_faces"):
+        pytest.skip("zoidberg.shiftedmap has no recast_faces")
+    build_and_log("ShiftedMetricMap")
+    write_faces("faces_exb.nc", exb=True)
+    out = shiftedmap.recast_faces("faces_exb.nc", "faces_exb_map.nc")
+    boundary = out["boundary"]
+    ncells = len(boundary)
+    ncolumns = ncells // 2
+    domain = boundary == 0
+    with Dataset("faces_exb_map.nc") as d:
+        flat = {
+            var: np.asarray(d[var][...]).reshape(ncells)
+            for var in d.variables
+            if d[var].ndim == 2
+        }
+    if "xmap_inner_exb" not in flat:
+        pytest.skip("zoidberg.shiftedmap.recast_faces has no E x B coefficients")
+    bounded = np.where(boundary == 1)[0] - 1
+
+    rng = np.random.default_rng(17)
+    phi = sum(
+        rng.normal(size=(ncells, 1)) * np.cos(m * Z + 6 * rng.random((ncells, 1)))
+        for m in range(4)
+    )
+    n = 2.0 + sum(
+        0.3 * rng.normal(size=(ncells, 1)) * np.cos(m * Z + 6 * rng.random((ncells, 1)))
+        for m in range(4)
+    )
+    # [a] in data/BOUT.inp: no gradient into the radial boundary cells
+    phi[bounded + 1] = phi[bounded]
+    n[bounded + 1] = n[bounded]
+    with Dataset("faces_exb_map.nc", "a") as d:
+        d.createDimension("z", NZ)
+        d.createVariable("nz", "i4")[...] = NZ
+        for var, value in (("exb_n", n), ("exb_phi", phi), ("f_test", phi)):
+            d.createVariable(var, "f8", ("x", "y", "z"))[...] = value.reshape(
+                ncolumns, 2, NZ
+            )
+    expected = {
+        "exb": exb_advection(flat, ncolumns, n, phi, True),
+        "exb_closed": exb_advection(flat, ncolumns, n, phi, False),
+    }
+    expected["exb_scaled"] = 2.0 * expected["exb"]
+    size = np.max(np.abs(expected["exb"][domain]))
+    # The flow through the core faces and the angle along the field matter
+    assert (
+        np.max(np.abs(expected["exb"] - expected["exb_closed"])[bounded]) > 0.01 * size
+    )
+    straight = flat | {"pmap_forward_dzeta": 0.0 * flat["pmap_forward_dzeta"]}
+    other = exb_advection(straight, ncolumns, n, phi, True)
+    assert np.max(np.abs(other - expected["exb"])[domain]) > 1e-4 * size
+    # Without variation in z nothing changes: a potential that is the same at
+    # all z only carries the variation of n around in z
+    ones = np.ones((1, NZ))
+    still = exb_advection(flat, ncolumns, n[:, :1] * ones, phi[:, :1] * ones, True)
+    assert np.max(np.abs(still)) < 1e-12 * size
+    turning = exb_advection(flat, ncolumns, n, phi[:, :1] * ones, True)
+    assert np.max(np.abs(np.mean(turning, axis=1))) < 1e-12 * size
+
+    failures = []
+    for nproc in (1, 2):
+        path = pathlib.Path(f"faces_exb_np{nproc}")
+        path.mkdir(exist_ok=True)
+        shutil.copy("data/BOUT.inp", path)
+        status, output = launch_safe(
+            f"./test_shiftedmap -d {path} MXG=0 MYG=2 NXPE={nproc} "
+            "mesh:file=faces_exb_map.nc mesh:paralleltransform:type=shiftedmap",
+            nproc=nproc,
+            pipe=True,
+        )
+        path.joinpath("run.log").write_text(output)
+        assert status == 0, output
+        for var, reference in expected.items():
+            result = collect(var, path=str(path), info=False).reshape(ncells, NZ)
+            error = np.max(np.abs(result - reference)[domain]) / size
+            print(f"{nproc} rank(s): {var} differs by {error:.2e}")
+            if error > TOLERANCE:
+                failures.append(f"{nproc} rank(s): {var} differs by {error:.2e}")
     assert not failures, failures

@@ -268,6 +268,18 @@ array is marked 4 in ``xmap_boundary``.
 ``zoidberg.shiftedmap.recast_faces`` writes such a grid, and the
 ``shiftedmap`` Laplacian inversion (:ref:`sec-laplacian`) solves on it.
 
+For the E x B advection of fields that vary in z the grid file gives a
+further coefficient per face, ``xmap_inner_exb`` and so on: the length of
+the face along the flux surface over the poloidal field, with the sign of
+the face's outward normal. ``FV::ExBAdvectionShiftedMap`` takes the flow
+out of a cell through a face, per unit of the advected field, as this
+coefficient times the difference in z of the potential on the face, and
+the advected field from the cell the flow leaves. This is the
+approximation of field-aligned turbulence codes: a step across the field
+within the flux surface is a step in z. The neighbours along the field are
+taken from the parallel slices. The flow is compressible where the flux
+tubes change across the flux surfaces, as it is in the plasma.
+
 As with the FCI method, fields cannot be transformed to a field-aligned
 grid, and with 3D metrics the metric at the neighbours is read from the
 grid file (``forward_g_22`` etc., and ``forward_g_22_2`` etc. for the

@@ -175,6 +175,25 @@ int main(int argc, char** argv) {
       dump["laplace_again"] = laplace->solve(2.0 * b, x0);
     }
 
+    // E x B advection on a list of cells with a coefficient for each face
+    if (mesh->sourceHasVar("exb_n")) {
+      Field3D n{mesh};
+      Field3D phi{mesh};
+      mesh->get(n, "exb_n", 0.0, false);
+      mesh->get(phi, "exb_phi", 0.0, false);
+      n.setBoundary("a");
+      phi.setBoundary("a");
+      mesh->communicate(n, phi);
+      n.applyBoundary();
+      phi.applyBoundary();
+      const FV::ExBAdvectionShiftedMap exb{mesh, 1.0, 1.0};
+      dump["exb"] = exb(n, phi, true);
+      dump["exb_closed"] = exb(n, phi, false);
+      // In other units: lengths in units of 2, fields in units of 4
+      const FV::ExBAdvectionShiftedMap scaled{mesh, 2.0, 4.0};
+      dump["exb_scaled"] = scaled(n, phi, true);
+    }
+
     bout::writeDefaultOutputFile(dump);
   }
   BoutFinalise();

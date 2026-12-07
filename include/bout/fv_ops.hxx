@@ -388,5 +388,49 @@ inline std::shared_ptr<Div_a_Grad_perp_FCI> Div_a_Grad_perp_FCI::create(Mesh* me
   }
   return Div_a_Grad_perp_FCI_structured::create(mesh, rho_s0);
 }
+/// E x B advection on a list of cells (`shiftedmap` parallel transform)
+/// whose grid file gives every face a coefficient for it (`xmap_inner_exb`
+/// and so on, see `ShiftedMetricMap`):
+///
+///     Div(n b x Grad(f) / B)
+///
+/// for a potential f that varies in z, in the approximation of field-aligned
+/// turbulence codes: a step across the field within the flux surface is a
+/// step in z. The flow out of a cell through a face, per unit of n, is the
+/// coefficient of the face times the difference in z of f on the face (the
+/// mean of the two cells at the face). The neighbours along the field are
+/// taken at the toroidal angle the field line reaches (the parallel slices).
+/// The flow through the two z faces of a cell follows from the same face
+/// values, relative to the cell's own, so that a constant f gives no flow.
+/// n is taken from the cell the flow leaves (first order).
+///
+/// The flows through a face shared by two cells are equal and opposite for
+/// radial neighbours. No flow passes a wall or a target.
+class ExBAdvectionShiftedMap {
+public:
+  /// @param[in] mesh         A mesh with the `shiftedmap` transform
+  /// @param[in] length_unit  Unit of length of the model in that of the grid
+  ///                         file's coefficients
+  /// @param[in] field_unit   Unit of magnetic field of the model in that of
+  ///                         the grid file's coefficients
+  ExBAdvectionShiftedMap(Mesh* mesh, BoutReal length_unit, BoutReal field_unit);
+
+  /// Does the grid of \p mesh have the coefficients?
+  static bool available(Mesh* mesh);
+
+  /// @param[in] n              The advected field
+  /// @param[in] f              The potential
+  /// @param[in] boundary_flux  Is there flow through radial boundary faces?
+  ///                           It carries the value of n in the boundary cell
+  Field3D operator()(const Field3D& n, const Field3D& f, bool boundary_flux) const;
+
+private:
+  Mesh* mesh;
+  /// Coefficient towards the inner, outer, forward and backward neighbour
+  std::vector<Field3D> coefs;
+  /// The same without the faces to radial boundary cells
+  std::vector<Field3D> coefs_closed;
+};
+
 } // namespace FV
 #endif // BOUT_FV_OPS_H

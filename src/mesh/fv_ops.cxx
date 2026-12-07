@@ -986,6 +986,114 @@ Field3D Div_a_Grad_perp_FCI_shiftedmap::applyFaces(const Field3D& a, const Field
   return result;
 }
 
+bool ExBAdvectionShiftedMap::available(Mesh* mesh) {
+  return radialMap(mesh) != nullptr and mesh->sourceHasVar("xmap_inner_exb");
+}
+
+ExBAdvectionShiftedMap::ExBAdvectionShiftedMap(Mesh* mesh, BoutReal length_unit,
+                                               BoutReal field_unit)
+    : mesh(mesh) {
+  const auto* map = radialMap(mesh);
+  if (map == nullptr) {
+    throw BoutException("ExBAdvectionShiftedMap needs a mesh with the shiftedmap "
+                        "parallel transform and radial neighbours");
+  }
+  // Which cells are radial boundary cells, seen from their neighbours
+  Field2D boundary{0.0, mesh};
+  mesh->get(boundary, "xmap_boundary", 0.0, false);
+  Field3D boundary_inner;
+  Field3D boundary_outer;
+  map->radialNeighbours(Field3D{boundary}, boundary_inner, boundary_outer);
+
+  for (const auto* side : {"inner", "outer", "forward", "backward"}) {
+    Field2D coef{mesh};
+    const std::string name = fmt::format("xmap_{}_exb", side);
+    if (mesh->get(coef, name, 0.0, false) != 0) {
+      throw BoutException("ExBAdvectionShiftedMap: {} is not in the grid file", name);
+    }
+    // [length / field] in the units of the grid file
+    coefs.emplace_back(Field3D{coef} * (field_unit / length_unit));
+  }
+  // Fields share their data when copied: these are changed below
+  for (const auto& coef : coefs) {
+    coefs_closed.emplace_back(copy(coef));
+  }
+  BOUT_FOR(i, coefs[0].getRegion("RGN_NOBNDRY")) {
+    if (boundary_inner[i] != 0.0) {
+      coefs_closed[0][i] = 0.0;
+    }
+    if (boundary_outer[i] != 0.0) {
+      coefs_closed[1][i] = 0.0;
+    }
+  }
+}
+
+Field3D ExBAdvectionShiftedMap::operator()(const Field3D& n_in, const Field3D& f_in,
+                                           bool boundary_flux) const {
+  ASSERT1_FIELDS_COMPATIBLE(n_in, f_in);
+  const auto* map = radialMap(mesh);
+  const Coordinates* coord = n_in.getCoordinates();
+
+  // The neighbours along the field at the angle the field line reaches
+  Field3D n{n_in};
+  Field3D f{f_in};
+  if (not n.hasParallelSlices()) {
+    n.calcParallelSlices();
+  }
+  if (not f.hasParallelSlices()) {
+    f.calcParallelSlices();
+  }
+  std::vector<Field3D> n_side(4);
+  std::vector<Field3D> f_side(4);
+  map->radialNeighbours(n, n_side[0], n_side[1]);
+  map->radialNeighbours(f, f_side[0], f_side[1]);
+  for (std::size_t side = 2; side < 4; ++side) {
+    n_side[side] = emptyFrom(n);
+    f_side[side] = emptyFrom(f);
+  }
+  BOUT_FOR(i, n.getRegion("RGN_NOBNDRY")) {
+    n_side[2][i] = n.yup()[i.yp()];
+    f_side[2][i] = f.yup()[i.yp()];
+    n_side[3][i] = n.ydown()[i.ym()];
+    f_side[3][i] = f.ydown()[i.ym()];
+  }
+
+  const auto& face_coefs = boundary_flux ? coefs : coefs_closed;
+  const auto& J = coord->J();
+  const auto& dx = coord->dx();
+  const auto& dy = coord->dy();
+  const auto& dz = coord->dz();
+  Field3D result{zeroFrom(n)};
+  BOUT_FOR(i, n.getRegion("RGN_NOBNDRY")) {
+    const auto zp = i.zp();
+    const auto zm = i.zm();
+    // The potential of the cell on its two z faces
+    const BoutReal own_up = 0.5 * (f[i] + f[zp]);
+    const BoutReal own_down = 0.5 * (f[i] + f[zm]);
+    BoutReal out = 0.0;  // Flow out of the cell
+    BoutReal up = 0.0;   // Flow in +z through the upper z face, per unit of n
+    BoutReal down = 0.0; // and through the lower z face
+    for (std::size_t side = 0; side < 4; ++side) {
+      const BoutReal coef = face_coefs[side][i];
+      if (coef == 0.0) {
+        continue;
+      }
+      const Field3D& fs = f_side[side];
+      // The potential on the face at the two z faces
+      const BoutReal face_up = 0.25 * (f[i] + f[zp] + fs[i] + fs[zp]);
+      const BoutReal face_down = 0.25 * (f[i] + f[zm] + fs[i] + fs[zm]);
+      const BoutReal flow = coef * (face_up - face_down);
+      out += flow * ((flow > 0.0) ? n[i] : n_side[side][i]);
+      up -= coef * (face_up - own_up);
+      down -= coef * (face_down - own_down);
+    }
+    out += up * ((up > 0.0) ? n[i] : n[zp]);
+    out -= down * ((down > 0.0) ? n[zm] : n[i]);
+    result[i] = out / (J[i] * dx[i] * dy[i] * dz[i]);
+  }
+  return result;
+}
+
 std::shared_ptr<Div_a_Grad_perp_FCI>
 Div_a_Grad_perp_FCI_structured::create(Mesh* mesh, BoutReal rho_s0) {
   if (auto search = Div_a_Grad_perp_FCI_structured::op_cache.find(mesh);
