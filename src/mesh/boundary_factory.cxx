@@ -250,9 +250,13 @@ namespace {
 BoundaryOpBase* checkWallNodes(const string& varname, const string& set,
                                const std::shared_ptr<BoundaryRegionBase>& region,
                                BoundaryOpBase* op) {
+  const auto* nodes = dynamic_cast<const BoundaryRegionNodes*>(region.get());
   if ((region->location != BNDRY_XIN && region->location != BNDRY_XOUT)
-      || dynamic_cast<BoundaryDirichletNode*>(op) != nullptr
-      || dynamic_cast<const BoundaryRegionNodes*>(region.get()) == nullptr) {
+      || dynamic_cast<BoundaryDirichletNode*>(op) != nullptr || nodes == nullptr) {
+    return op;
+  }
+  if (nodes->bx != 0 or nodes->by != 0) {
+    // Guard cells that know the cell they bound (ShiftedMetricMap)
     return op;
   }
   delete op;

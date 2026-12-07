@@ -7,7 +7,8 @@
 // in each kind of parallel boundary region, and the number the default y
 // boundary iterator visits, are written too. With two y guard cells the
 // slices two steps along the field are written as well. Also the
-// finite-volume divergences along the field of f v and f v v.
+// finite-volume divergences along the field of f v and f v v, and, if the
+// grid has a_test and g_test, the perpendicular diffusion Div(a Grad_perp g).
 
 #include "bout/bout.hxx"
 #include "bout/boutcomm.hxx"
@@ -109,6 +110,46 @@ int main(int argc, char** argv) {
     dump["ybndry_up"] = globalSum(ybndry_up);
     dump["ybndry_down"] = globalSum(ybndry_down);
     dump["ybndry_second"] = globalSum(ybndry_second);
+
+    // Transport across the flux surfaces: Div(a Grad_perp g), with the
+    // boundary conditions of the input ([a], [g]) in the x guard cells or,
+    // on the map, in the radial boundary cells
+    if (mesh->sourceHasVar("a_test")) {
+      Field3D a{mesh};
+      Field3D g{mesh};
+      mesh->get(a, "a_test", 0.0, false);
+      mesh->get(g, "g_test", 0.0, false);
+      a.setBoundary("a");
+      g.setBoundary("g");
+      mesh->communicate(a, g);
+      a.applyBoundary();
+      g.applyBoundary();
+      // Conduction along the field, without a flux through the targets
+      Field3D flow_ylow;
+      dump["conduction"] = Div_par_K_Grad_par_mod(a, g, flow_ylow, false);
+      if (FV::Div_a_Grad_perp_FCI_shiftedmap::available(mesh)) {
+        const auto dagp = FV::Div_a_Grad_perp_FCI::create(mesh, 1.0);
+        Field3D flow_xlow;
+        Field3D flow_zlow;
+        dump["dagp"] = (*dagp)(a, g, flow_xlow, flow_zlow, false);
+        dump["dagp_flow_xlow"] = flow_xlow;
+        dump["dagp_upwind"] = (*dagp)(a, g, true);
+      } else {
+        // The field-aligned form: without parallel slices the operator
+        // transforms to field-aligned coordinates itself
+        a.clearParallelSlices();
+        g.clearParallelSlices();
+        dump["dagp"] = FV::Div_a_Grad_perp(a, g);
+      }
+      dump["a_bc"] = a;
+      dump["g_bc"] = g;
+      // Cells that the time solver does not evolve
+      const int not_evolved =
+          mesh->hasRegion3D("RGN_WALL_NODES")
+              ? static_cast<int>(mesh->getRegion3D("RGN_WALL_NODES").size())
+              : 0;
+      dump["not_evolved"] = globalSum(not_evolved);
+    }
 
     bout::writeDefaultOutputFile(dump);
   }

@@ -227,6 +227,26 @@ the cell at the target, shifted in z to where the field line reaches that
 cell. BOUT++ needs at least as many cells in Y as Y guard cells, so the
 grid must then store its cells in at least two rows.
 
+Transport across the flux surfaces needs each cell's neighbours in that
+direction too. They are optional grid variables: ``xmap_inner_x``,
+``xmap_inner_y``, ``xmap_outer_x`` and ``xmap_outer_y`` give the neighbour
+at ``x - 1`` and at ``x + 1`` of the structured grid the cells came from
+(indices as for ``pmap``, ``-1`` if there is none), at the same z. With
+them ``FV::Div_a_Grad_perp_FCI`` is the perpendicular diffusion operator
+of field-aligned meshes, ``FV::Div_a_Grad_perp``: its X flux goes through
+these neighbours with the metric of the two cells, and its Y and Z fluxes
+use the parallel slices, so the grid file needs no operator data.
+
+The x guard cells of the structured grid can be stored as cells of the
+list, marked in ``xmap_boundary`` (1 ``core``, 2 ``pf``, 3 ``sol``; 0 for
+the cells of the domain). Each must be stored one row above the cell it
+bounds (same x, ``y + 1``). They become boundary regions of these names,
+so the boundary conditions of the structured grid, for example
+``bndry_core = dirichlet(1.2)`` and ``bndry_all = neumann``, set them as
+they set a guard cell. They are not evolved by the time solver, have no
+neighbours along the field and are not targets.
+``zoidberg.shiftedmap.recast(..., radial=True)`` writes all of this.
+
 As with the FCI method, fields cannot be transformed to a field-aligned
 grid, and with 3D metrics the metric at the neighbours is read from the
 grid file (``forward_g_22`` etc., and ``forward_g_22_2`` etc. for the

@@ -9,3 +9,13 @@ file = "structured.nc"
 
 [mesh:paralleltransform]
 type = shifted
+
+# Boundary conditions of the perpendicular diffusion test, at the x
+# boundaries of the structured grid and in the radial boundary cells of the map
+[a]
+bndry_all = neumann
+
+[g]
+bndry_core = dirichlet(0.7)
+bndry_sol = dirichlet(0.2)
+bndry_all = neumann

@@ -69,6 +69,10 @@ void fillGuards_impl(T& result, CELL_LOC location, const T& f, bool extrapolate_
 
   for (auto& newbndry : localmesh->getBoundaries()) {
     auto* bndry = newbndry->getLegacyPointer();
+    if (dynamic_cast<const BoundaryRegionNodes*>(newbndry.get()) != nullptr) {
+      // Cells of the grid file, with their own metric
+      continue;
+    }
     if ((extrapolate_x and bndry->bx != 0) or (extrapolate_y and bndry->by != 0)) {
       // Can use no_extra_interpolate argument to skip the extra interpolation when we
       // want to extrapolate the Christoffel symbol terms which come from derivatives so

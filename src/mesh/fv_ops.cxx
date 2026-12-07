@@ -12,6 +12,7 @@
 #include "bout/globals.hxx"
 #include "bout/msg_stack.hxx"
 #include "bout/output.hxx"
+#include "bout/paralleltransform.hxx"
 #include "bout/region.hxx"
 #include "bout/utils.hxx"
 #include <bout/yboundary_regions.hxx>
@@ -50,6 +51,16 @@ Slices<T> makeslices(bool use_slices, const T& field) {
 } // namespace
 
 namespace FV {
+
+namespace {
+/// The Y and Z fluxes of Div_a_Grad_perp, from values along the magnetic field
+template <class Metric>
+Field3D divAGradPerpYZ(const Slices<Field3D>& f_slice, const Slices<Field3D>& a_slice,
+                       const Slices<Metric>& g23, const Slices<Metric>& g_23,
+                       const Slices<Metric>& J, const Slices<Metric>& dy,
+                       const Slices<Metric>& dz, const Slices<Metric>& Bxy,
+                       const Metric& g33, bool y_derivatives, bool fci);
+} // namespace
 
 Field3D Div_a_Grad_perp(const Field3D& a, const Field3D& f) {
   ASSERT2(a.getLocation() == f.getLocation());
@@ -120,8 +131,28 @@ Field3D Div_a_Grad_perp(const Field3D& a, const Field3D& f) {
   const auto dz = makeslices(metric_fci, coord->dz());
   const auto Bxy = makeslices(metric_fci, coord->Bxy());
 
+  const Field3D yzresult = divAGradPerpYZ(f_slice, a_slice, g23, g_23, J, dy, dz, Bxy,
+                                          coord->g33(), y_derivatives, fci);
+
+  // Check if we need to transform back
+  if (fci) {
+    result += yzresult;
+  } else {
+    result += fromFieldAligned(yzresult);
+  }
+
+  return result;
+}
+
+namespace {
+template <class Metric>
+Field3D divAGradPerpYZ(const Slices<Field3D>& f_slice, const Slices<Field3D>& a_slice,
+                       const Slices<Metric>& g23, const Slices<Metric>& g_23,
+                       const Slices<Metric>& J, const Slices<Metric>& dy,
+                       const Slices<Metric>& dz, const Slices<Metric>& Bxy,
+                       const Metric& g33, bool y_derivatives, bool fci) {
   // Result of the Y and Z fluxes
-  Field3D yzresult(0.0, mesh);
+  Field3D yzresult(0.0, f_slice.c.getMesh());
   if (!fci) {
     yzresult.setDirectionY(YDirectionType::Aligned);
   }
@@ -198,7 +229,7 @@ Field3D Div_a_Grad_perp(const Field3D& a, const Field3D& f) {
 
       const BoutReal fout =
           0.25 * (a_slice.c[i] + a_slice.c[ikp])
-          * ((J.c[i] * coord->g33()[i]) + (J.c[ikp] * coord->g33()[ikp]))
+          * ((J.c[i] * g33[i]) + (J.c[ikp] * g33[ikp]))
           * (((f_slice.c[ikp] - f_slice.c[i]) / dz.c[i]) - y_correction);
 
       yzresult[i] += fout / cell_area;
@@ -212,22 +243,15 @@ Field3D Div_a_Grad_perp(const Field3D& a, const Field3D& f) {
 
       const BoutReal fout =
           0.25 * (a_slice.c[i] + a_slice.c[ikm])
-          * ((J.c[i] * coord->g33()[i]) + (J.c[ikm] * coord->g33()[ikm]))
+          * ((J.c[i] * g33[i]) + (J.c[ikm] * g33[ikm]))
           * (((f_slice.c[i] - f_slice.c[ikm]) / dz.c[ikm]) - y_correction);
 
       yzresult[i] -= fout / cell_area;
     }
   }
-
-  // Check if we need to transform back
-  if (fci) {
-    result += yzresult;
-  } else {
-    result += fromFieldAligned(yzresult);
-  }
-
-  return result;
+  return yzresult;
 }
+} // namespace
 
 Field3D Div_par_K_Grad_par(const Field3DParallel& Kin, const Field3DParallel& fin,
                            bool bndry_flux) {
@@ -788,6 +812,120 @@ std::map<Mesh*, std::weak_ptr<Div_a_Grad_perp_FCI>>
     Div_a_Grad_perp_FCI_structured::op_cache;
 std::map<Mesh*, std::weak_ptr<Div_a_Grad_perp_FCI>>
     Div_a_Grad_perp_FCI_unstructured::op_cache;
+std::map<Mesh*, std::weak_ptr<Div_a_Grad_perp_FCI>>
+    Div_a_Grad_perp_FCI_shiftedmap::op_cache;
+
+namespace {
+const ShiftedMetricMap* radialMap(Mesh* mesh) {
+  const auto* map = dynamic_cast<const ShiftedMetricMap*>(
+      &mesh->getCoordinates()->getParallelTransform());
+  return (map != nullptr and map->hasRadialNeighbours()) ? map : nullptr;
+}
+} // namespace
+
+bool Div_a_Grad_perp_FCI_shiftedmap::available(Mesh* mesh) {
+  return radialMap(mesh) != nullptr;
+}
+
+std::shared_ptr<Div_a_Grad_perp_FCI> Div_a_Grad_perp_FCI_shiftedmap::create(Mesh* mesh) {
+  if (auto search = op_cache.find(mesh); search != op_cache.end()) {
+    if (std::shared_ptr<Div_a_Grad_perp_FCI> spt = search->second.lock()) {
+      return spt;
+    }
+  }
+  auto dagp = std::make_shared<Div_a_Grad_perp_FCI_shiftedmap>(mesh);
+  op_cache[mesh] = dagp;
+  return dagp;
+}
+
+Div_a_Grad_perp_FCI_shiftedmap::Div_a_Grad_perp_FCI_shiftedmap(Mesh* mesh) : mesh(mesh) {
+  const auto* map = radialMap(mesh);
+  ASSERT0(map != nullptr);
+  const Coordinates* coord = mesh->getCoordinates();
+  Field3D unused;
+  map->radialNeighbours(Field3D{coord->J() * coord->g11()}, Jg11_inner, Jg11_outer);
+  map->radialNeighbours(Field3D{coord->dx()}, dx_inner, dx_outer);
+  map->radialNeighbours(Field3D{coord->dy() * coord->dz()}, dydz_inner, unused);
+  // The metric along the field: the neighbouring cells' own, by the map
+  auto& transform = mesh->getCoordinates()->getParallelTransform();
+  g23 = coord->g23();
+  g_23 = coord->g_23();
+  J = coord->J();
+  dy = coord->dy();
+  dz = coord->dz();
+  Bxy = coord->Bxy();
+  for (auto* metric : {&g23, &g_23, &J, &dy, &dz, &Bxy}) {
+    transform.calcParallelSlices(*metric);
+  }
+}
+
+Field3D Div_a_Grad_perp_FCI_shiftedmap::operator()(const Field3D& a, const Field3D& f,
+                                                   Field3D& flow_xlow, Field3D& flow_zlow,
+                                                   bool upwinding) const {
+  flow_xlow = zeroFrom(f);
+  flow_zlow = zeroFrom(f);
+  return apply(a, f, &flow_xlow, upwinding);
+}
+
+Field3D Div_a_Grad_perp_FCI_shiftedmap::operator()(const Field3D& a, const Field3D& f,
+                                                   bool upwinding) const {
+  return apply(a, f, nullptr, upwinding);
+}
+
+Field3D Div_a_Grad_perp_FCI_shiftedmap::apply(const Field3D& a_in, const Field3D& f_in,
+                                              Field3D* flow_xlow, bool upwinding) const {
+  ASSERT1_FIELDS_COMPATIBLE(a_in, f_in);
+  const auto* map = radialMap(mesh);
+  Coordinates* coord = f_in.getCoordinates();
+
+  // Y and Z fluxes of the field-aligned operator, from parallel slices that
+  // hold the cells' own values at the targets: no flux through them
+  Field3D a{a_in};
+  Field3D f{f_in};
+  coord->getParallelTransform().calcParallelSlices(a);
+  coord->getParallelTransform().calcParallelSlices(f);
+  Field3D result{divAGradPerpYZ(
+      makeslices(true, f), makeslices(true, a), makeslices(true, g23),
+      makeslices(true, g_23), makeslices(true, J), makeslices(true, dy),
+      makeslices(true, dz), makeslices(true, Bxy), Field3D{coord->g33()}, true, true)};
+
+  // X flux of the field-aligned operator through the radial neighbours
+  Field3D a_inner;
+  Field3D a_outer;
+  Field3D f_inner;
+  Field3D f_outer;
+  map->radialNeighbours(a_in, a_inner, a_outer);
+  map->radialNeighbours(f_in, f_inner, f_outer);
+  const auto& g11 = coord->g11();
+  const auto& dx = coord->dx();
+  BOUT_FOR(i, f_in.getRegion("RGN_NOBNDRY")) {
+    // With upwinding a is taken from the side with the larger f, where the
+    // diffusive flux comes from; else it is the mean of the two cells
+    if (map->hasOuter(i.x(), i.y())) {
+      const BoutReal gradient = (J[i] * g11[i] + Jg11_outer[i]) * (f_outer[i] - f_in[i])
+                                / (dx[i] + dx_outer[i]);
+      const BoutReal fout =
+          upwinding ? gradient * ((gradient > 0) ? a_outer[i] : a_in[i])
+                    : 0.5 * (a_in[i] + a_outer[i]) * (J[i] * g11[i] + Jg11_outer[i])
+                          * (f_outer[i] - f_in[i]) / (dx[i] + dx_outer[i]);
+      result[i] += fout / (dx[i] * J[i]);
+    }
+    if (map->hasInner(i.x(), i.y())) {
+      const BoutReal gradient = (Jg11_inner[i] + J[i] * g11[i]) * (f_in[i] - f_inner[i])
+                                / (dx_inner[i] + dx[i]);
+      const BoutReal fin =
+          upwinding ? gradient * ((gradient > 0) ? a_in[i] : a_inner[i])
+                    : 0.5 * (a_inner[i] + a_in[i]) * (Jg11_inner[i] + J[i] * g11[i])
+                          * (f_in[i] - f_inner[i]) / (dx_inner[i] + dx[i]);
+      result[i] -= fin / (dx[i] * J[i]);
+      if (flow_xlow != nullptr) {
+        (*flow_xlow)[i] = -1.0 * fin * dydz_inner[i];
+      }
+    }
+  }
+  return result;
+}
+
 std::shared_ptr<Div_a_Grad_perp_FCI>
 Div_a_Grad_perp_FCI_structured::create(Mesh* mesh, BoutReal rho_s0) {
   if (auto search = Div_a_Grad_perp_FCI_structured::op_cache.find(mesh);

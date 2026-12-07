@@ -364,6 +364,19 @@ class GlobalField3DAccess;
  * +-2, as on FCI meshes, so that the parallel boundary conditions set the
  * second slice to the first slice of the cell at the target (shifted in z
  * to where the field line reaches that cell).
+ *
+ * Optionally the grid also gives each cell's neighbours across the flux
+ * surfaces, for transport in x (FV::Div_a_Grad_perp_FCI):
+ *  - xmap_inner_x, xmap_inner_y, xmap_outer_x, xmap_outer_y: the neighbour
+ *    at x - 1 and at x + 1 of the structured grid the cells came from
+ *    (indices as for pmap), -1 if there is none. It is at the same z;
+ *  - xmap_boundary: nonzero for radial boundary cells, the x guard cells of
+ *    that grid: 1 core, 2 pf (inner), 3 sol (outer). Each is stored one row
+ *    above the cell it bounds (same x, y + 1), and becomes part of a
+ *    boundary region of that name, so that the usual boundary conditions
+ *    set it like a guard cell. Boundary cells are not evolved
+ *    (RGN_WALL_NODES), have no neighbours along the field and are not
+ *    targets.
  */
 class ShiftedMetricMap : public ParallelTransform {
 public:
@@ -401,12 +414,33 @@ public:
     return false;
   }
 
+  /// The grid file has each cell's neighbours across the flux surfaces
+  bool hasRadialNeighbours() const { return radial_gather != nullptr; }
+  /// Cell (x, y) has a neighbour at x - 1 of the structured grid it came from
+  bool hasInner(int x, int y) const { return radial_inner(x, y) >= 0; }
+  /// Cell (x, y) has a neighbour at x + 1 of the structured grid it came from
+  bool hasOuter(int x, int y) const { return radial_outer(x, y) >= 0; }
+  /// The values of \p f in each cell's inner and outer radial neighbour, at
+  /// the same z, stored at the cell itself (its own values where it has no
+  /// such neighbour)
+  void radialNeighbours(const Field3D& f, Field3D& inner, Field3D& outer) const;
+
 protected:
   void checkInputGrid() override;
 
 private:
+  /// Reads the radial neighbours and the radial boundary cells, if the grid
+  /// has them. Returns 1 for the boundary cells (x, y), else 0
+  Matrix<int> readRadialNeighbours();
+
   /// Length of the z-domain in radians
   BoutReal zlength;
+
+  /// Global index at z = 0 of each cell's radial neighbours, -1 if none
+  Matrix<int> radial_inner;
+  Matrix<int> radial_outer;
+  /// Fetches the radial neighbours' columns from other processors
+  std::unique_ptr<GlobalField3DAccess> radial_gather;
 
   /// One direction along the field
   struct Slice {

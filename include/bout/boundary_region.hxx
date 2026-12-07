@@ -160,10 +160,16 @@ private:
 /// wall nodes of an unstructured mesh with wall_layout = 1 (see
 /// Mesh::createWallBoundaries). The boundary is at the cells themselves, so
 /// bx = by = 0 and width = 1; only dirichlet_node sets them correctly.
+///
+/// With \p bx_in or \p by_in the listed cells are guard cells instead: each
+/// bounds the cell at (x - bx, y - by), and the standard boundary conditions
+/// (dirichlet, neumann, ...) set them as they set a guard cell of width 1
+/// (the radial boundary cells of ShiftedMetricMap).
 class BoundaryRegionNodes : public BoundaryRegion {
 public:
   BoundaryRegionNodes(std::string name, BndryLoc loc,
-                      std::vector<std::pair<int, int>> nodes, Mesh* passmesh = nullptr);
+                      std::vector<std::pair<int, int>> nodes, Mesh* passmesh = nullptr,
+                      int bx_in = 0, int by_in = 0);
 
   void first() override;
   void next() override;

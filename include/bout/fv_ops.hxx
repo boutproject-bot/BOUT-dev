@@ -241,8 +241,7 @@ public:
   ///                             nullptr (both) for none
   virtual std::vector<Field3D> apply(const std::vector<Term>& terms,
                                      std::vector<Field3D>* flow_x,
-                                     std::vector<Field3D>* flow_z,
-                                     bool upwinding) const;
+                                     std::vector<Field3D>* flow_z, bool upwinding) const;
 
   static std::shared_ptr<Div_a_Grad_perp_FCI> create(Mesh* mesh, BoutReal rho_s0);
 };
@@ -302,13 +301,11 @@ public:
                      Field3D& flow_zlow, bool upwinding) const override;
   Field3D operator()(const Field3D& a, const Field3D& f, bool upwinding) const override;
   std::vector<Field3D> apply(const std::vector<Term>& terms, std::vector<Field3D>* flow_x,
-                             std::vector<Field3D>* flow_z,
-                             bool upwinding) const override;
+                             std::vector<Field3D>* flow_z, bool upwinding) const override;
   /// @param single_pass  false: the batch call makes the PETSc calls of
   ///                      operator() for each term (bitwise the same
   ///                      results; for tests)
-  Div_a_Grad_perp_FCI_unstructured(Mesh* mesh, BoutReal rho_s0,
-                                   bool single_pass = true);
+  Div_a_Grad_perp_FCI_unstructured(Mesh* mesh, BoutReal rho_s0, bool single_pass = true);
   ~Div_a_Grad_perp_FCI_unstructured() override;
 
   static std::shared_ptr<Div_a_Grad_perp_FCI> create(Mesh* mesh, BoutReal rho_s0);
@@ -319,10 +316,48 @@ private:
   std::unique_ptr<Impl> impl;
 };
 
+/// Div(a Grad_perp(f)) on meshes with the shiftedmap parallel transform
+/// whose grid file gives each cell's neighbours across the flux surfaces
+/// (ShiftedMetricMap, xmap_*): the operator of field-aligned meshes,
+/// FV::Div_a_Grad_perp. Its X flux goes through those neighbours, with the
+/// metric of the cells (so the grid file needs no operator data); its Y and
+/// Z fluxes use the parallel slices of the fields and of the metric, which
+/// are the neighbouring cells' own values. The slices of \p a and \p f are
+/// calculated here without boundary conditions, so that there is no
+/// perpendicular flux through the targets. flow_xlow is the flow through
+/// each cell's inner face in x (as on field-aligned meshes, per dy dz of the
+/// inner cell); flow_zlow is zero. Upwinding applies to the X flux only: a
+/// is taken from the side with the larger f.
+class Div_a_Grad_perp_FCI_shiftedmap : public Div_a_Grad_perp_FCI {
+public:
+  Field3D operator()(const Field3D& a, const Field3D& f, Field3D& flow_xlow,
+                     Field3D& flow_zlow, bool upwinding) const override;
+  Field3D operator()(const Field3D& a, const Field3D& f, bool upwinding) const override;
+  Div_a_Grad_perp_FCI_shiftedmap(Mesh* mesh);
+
+  /// The mesh has the shiftedmap transform with radial neighbours
+  static bool available(Mesh* mesh);
+  static std::shared_ptr<Div_a_Grad_perp_FCI> create(Mesh* mesh);
+
+private:
+  Field3D apply(const Field3D& a, const Field3D& f, Field3D* flow_xlow,
+                bool upwinding) const;
+  Mesh* mesh;
+  /// J g11, dx and dy dz in each cell's inner and outer radial neighbour
+  Field3D Jg11_inner, Jg11_outer, dx_inner, dx_outer, dydz_inner;
+  /// Metric components with their parallel slices
+  Field3D g23, g_23, J, dy, dz, Bxy;
+  static std::map<Mesh*, std::weak_ptr<Div_a_Grad_perp_FCI>> op_cache;
+};
+
 inline std::shared_ptr<Div_a_Grad_perp_FCI> Div_a_Grad_perp_FCI::create(Mesh* mesh,
                                                                         BoutReal rho_s0) {
   if (mesh->isUnstructured()) {
     return Div_a_Grad_perp_FCI_unstructured::create(mesh, rho_s0);
+  }
+  if (Div_a_Grad_perp_FCI_shiftedmap::available(mesh)) {
+    // The metric of the cells is in the units of the fields already
+    return Div_a_Grad_perp_FCI_shiftedmap::create(mesh);
   }
   return Div_a_Grad_perp_FCI_structured::create(mesh, rho_s0);
 }

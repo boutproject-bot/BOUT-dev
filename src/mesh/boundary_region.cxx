@@ -219,10 +219,10 @@ bool BoundaryRegionYUp::isDone() {
 
 BoundaryRegionNodes::BoundaryRegionNodes(std::string name, BndryLoc loc,
                                          std::vector<std::pair<int, int>> nodes,
-                                         Mesh* passmesh)
+                                         Mesh* passmesh, int bx_in, int by_in)
     : BoundaryRegion(std::move(name), loc, passmesh), nodes(std::move(nodes)) {
-  bx = 0;
-  by = 0;
+  bx = bx_in;
+  by = by_in;
   width = 1;
   first();
 }

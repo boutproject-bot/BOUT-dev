@@ -40,11 +40,24 @@
 # are compared on grids whose shifts are whole z cells, where they must be
 # those of the field-aligned operators on the closed slab, and on the
 # single null those found with one y guard cell, targets included.
+#
+# Transport across the flux surfaces: a closed slab and a single null with
+# x guard cells and a metric that varies in x and y are recast by
+# zoidberg.shiftedmap.recast(radial=True), which adds each cell's neighbours
+# in x and stores the guard cells as boundary cells. Div(a Grad_perp g) on
+# the map (FV::Div_a_Grad_perp_FCI) must equal FV::Div_a_Grad_perp on the
+# structured grid to round-off, with the same boundary conditions (Dirichlet
+# at the core and the outer edge, Neumann elsewhere) applied to the
+# boundary cells by name; with upwinding the X flux must be the upwind one.
+# The conduction along the field (Div_par_K_Grad_par_mod) must also equal
+# the field-aligned one: the recast grid has g_22 at its y faces chosen so.
 
+import inspect
 import pathlib
 import shutil
 
 import numpy as np
+import pytest
 from boutdata.collect import collect
 from boututils.run_wrapper import build_and_log, launch, launch_safe
 from netCDF4 import Dataset
@@ -621,4 +634,175 @@ def test_shiftedmap_two_slices():
         mapped = unfold(mapped, slices)
         reference = {var: expected[var][sn_xs, sn_ys] for var in slices}
         compare(label, mapped, reference, slices)
+    assert not failures, failures
+
+
+# Perpendicular diffusion: grids with one x guard cell on each side
+R_MXG = 1
+R_NX = NX + 2 * R_MXG
+
+
+def radial_grid(name, ny, topology, shift_angle):
+    """A structured grid with x guard cells whose metric varies in x and y
+    (the two metric tensors are inverses and J is their Jacobian), toroidal
+    shifts of whole z cells, and two fields"""
+    x, j = np.meshgrid(np.arange(R_NX), np.arange(ny), indexing="ij")
+    theta = 2 * np.pi * j / ny
+    dz = 2 * np.pi / NZ
+    g11 = 1.5 + 0.1 * x + 0.2 * np.cos(theta)
+    g22 = 0.8 + 0.05 * x + 0.1 * np.sin(theta)
+    g33 = 2.0 + 0.2 * x + 0.3 * np.cos(2 * theta)
+    g23 = 0.4 + 0.05 * x - 0.1 * np.sin(theta)
+    det = g22 * g33 - g23**2
+    values = {"dx": 0.5 + 0.1 * x, "dy": 0.3 + 0.02 * np.cos(theta)}
+    values |= {"g11": g11, "g22": g22, "g33": g33, "g23": g23}
+    values |= {"g_11": 1 / g11, "g_22": g33 / det, "g_33": g22 / det}
+    values |= {"g_23": -g23 / det, "J": 1 / np.sqrt(g11 * det)}
+    values |= {"Bxy": 1.2 + 0.1 * x + 0.1 * np.cos(theta)}
+    zeros = np.zeros(x.shape)
+    values |= {"g12": zeros, "g13": zeros, "g_12": zeros, "g_13": zeros}
+    values["zShift"] = dz * ((x + 1) * j % NZ)
+    xx, yy = x[..., None], theta[..., None]
+    values["g_test"] = np.sin(2 * Z + yy + 0.5 * xx) + 0.4 * np.cos(3 * Z - 2 * yy + xx)
+    values["a_test"] = 1.5 + 0.5 * np.sin(Z - yy) + 0.1 * xx
+    values["f_test"] = values["g_test"]  # for the other outputs of the program
+    write(name, R_NX, ny, values, shift_angle, topology)
+    return values
+
+
+def run_radial(name, nproc, args):
+    path = pathlib.Path(name)
+    path.mkdir(exist_ok=True)
+    shutil.copy("data/BOUT.inp", path)
+    status, out = launch_safe(
+        f"./test_shiftedmap -d {name} {args}", nproc=nproc, pipe=True
+    )
+    path.joinpath("run.log").write_text(out)
+    assert status == 0, out
+    result = {
+        var: collect(var, path=name, info=False, xguards=True, yguards=False)
+        for var in ("dagp", "a_bc", "g_bc", "conduction")
+    }
+    result["not_evolved"] = int(collect("not_evolved", path=name, info=False))
+    for var in COUNTS:
+        result[var] = int(collect(var, path=name, info=False))
+    if "shiftedmap" in args:
+        result["flow"] = collect("dagp_flow_xlow", path=name, info=False)
+        result["dagp_upwind"] = collect("dagp_upwind", path=name, info=False)
+    return result
+
+
+def test_shiftedmap_radial():
+    shiftedmap = pytest.importorskip("zoidberg.shiftedmap")
+    if "radial" not in inspect.signature(shiftedmap.recast).parameters:
+        pytest.skip("zoidberg.shiftedmap.recast has no radial neighbours")
+    build_and_log("ShiftedMetricMap")
+    dz = 2 * np.pi / NZ
+    turns = dz * (2 * np.arange(R_NX) + 3)
+    closed = {"ixseps1": R_NX, "ixseps2": R_NX, "jyseps1_1": -1}
+    closed |= {"jyseps2_1": NY // 2, "jyseps1_2": NY // 2, "jyseps2_2": NY - 1}
+    single_null = {"ixseps1": R_MXG + IXSEPS1, "ixseps2": R_NX, "jyseps1_1": JYSEPS1_1}
+    single_null |= {"jyseps2_1": SN_NY // 2, "jyseps1_2": SN_NY // 2}
+    single_null |= {"jyseps2_2": JYSEPS2_2, "ny_inner": SN_NY // 2}
+    transform = "mesh:paralleltransform:type=shiftedmap"
+
+    failures = []
+    for label, ny, topology, nype in (
+        ("closed", NY, closed, 1),
+        ("single null", SN_NY, single_null, SN_NYPE),
+    ):
+        tag = label.replace(" ", "_")
+        grid = radial_grid(f"radial_{tag}.nc", ny, topology, turns)
+        xs, ys = shiftedmap.recast(
+            f"radial_{tag}.nc",
+            f"radial_{tag}_map.nc",
+            mxg=R_MXG,
+            seed=7,
+            myg=2,
+            radial=True,
+        )
+        structured = run_radial(
+            f"radial_{tag}",
+            nype,
+            f"MXG={R_MXG} MYG=2 NYPE={nype} mesh:file=radial_{tag}.nc",
+        )
+        size = np.max(np.abs(structured["dagp"][R_MXG:-R_MXG]))
+        # Each part of the operator must matter: the X flux alone (numpy,
+        # from the fields with their boundary values) and the rest
+        a, g = structured["a_bc"], structured["g_bc"]
+        jg11 = (grid["J"] * grid["g11"])[..., None]
+        dx = grid["dx"][..., None]
+        flux = (0.5 * (a[:-1] + a[1:]) * (jg11[:-1] + jg11[1:]) * (g[1:] - g[:-1])) / (
+            dx[:-1] + dx[1:]
+        )
+        x_part = (flux[1:] - flux[:-1]) / (dx * grid["J"][..., None])[R_MXG:-R_MXG]
+        rest = structured["dagp"][R_MXG:-R_MXG] - x_part
+        # With upwinding the X flux takes a from the side with the larger g
+        gradient = (jg11[:-1] + jg11[1:]) * (g[1:] - g[:-1]) / (dx[:-1] + dx[1:])
+        upwind = gradient * np.where(gradient > 0, a[1:], a[:-1])
+        x_upwind = (upwind[1:] - upwind[:-1]) / (dx * grid["J"][..., None])[
+            R_MXG:-R_MXG
+        ]
+        structured["dagp_upwind"] = np.array(structured["dagp"])
+        structured["dagp_upwind"][R_MXG:-R_MXG] += x_upwind - x_part
+        print(
+            f"{label}: upwinding changes it by up to {np.max(np.abs(x_upwind - x_part)):.2f}"
+        )
+        if np.max(np.abs(x_upwind - x_part)) < 0.1:
+            failures.append(f"{label}: upwinding is too small to test")
+        size_c = np.max(np.abs(structured["conduction"][R_MXG:-R_MXG]))
+        if size_c < 0.1:
+            failures.append(f"{label}: the conduction is too small to test")
+        print(
+            f"{label}: |Div(a Grad_perp g)| up to {size:.2f}, its X flux part "
+            f"{np.max(np.abs(x_part)):.2f}, its Y and Z part {np.max(np.abs(rest)):.2f}"
+        )
+        if min(np.max(np.abs(x_part)), np.max(np.abs(rest))) < 0.1:
+            failures.append(f"{label}: a part of the operator is too small to test")
+        # Next to a target the structured operator differences across y guard
+        # cells, whose toroidal shift is extrapolated: compare the other cells
+        compared = np.ones((R_NX, ny), dtype=bool)
+        if label == "single null":
+            compared[:, [0, ny - 1]] = False
+        boundary_cells = (xs < R_MXG) | (xs >= R_NX - R_MXG)
+        for nproc in (1, 2):
+            mapped = run_radial(
+                f"radial_{tag}_map_np{nproc}",
+                nproc,
+                f"MXG=0 MYG=2 NXPE={nproc} mesh:file=radial_{tag}_map.nc {transform}",
+            )
+            name = f"{label}, map, {nproc} rank(s)"
+            for var in ("dagp", "dagp_upwind", "g_bc", "a_bc", "conduction"):
+                # Cell u of the map is the structured cell (xs[u], ys[u])
+                there = mapped[var].reshape(-1, NZ)
+                reference = structured[var][xs, ys]
+                keep = compared[xs, ys]
+                if var.startswith("dagp"):
+                    keep = keep & ~boundary_cells
+                if var == "conduction":
+                    # No flux through the targets on either mesh: every cell
+                    keep = ~boundary_cells
+                error = np.max(np.abs(there - reference)[keep]) / (
+                    size_c if var == "conduction" else size
+                )
+                print(f"{name}: {var} differs by {error:.2e}")
+                if error > TOLERANCE:
+                    failures.append(f"{name}: {var} differs by {error:.2e}")
+            # The flow through the inner face of each cell, per dy dz there
+            flow = np.zeros((R_NX, ny, NZ))
+            flow[1:] = -flux * (grid["dy"][:-1, :, None] * dz)
+            error = np.max(
+                np.abs(mapped["flow"].reshape(-1, NZ) - flow[xs, ys])[~(xs < R_MXG)]
+            ) / np.max(np.abs(flow))
+            print(f"{name}: flow through the inner faces differs by {error:.2e}")
+            if error > TOLERANCE:
+                failures.append(f"{name}: flow differs by {error:.2e}")
+            # The boundary cells are not evolved and are not targets
+            if mapped["not_evolved"] != 2 * ny * NZ:
+                failures.append(f"{name}: {mapped['not_evolved']} cells not evolved")
+            # NZ points per cell at a target and per cell one step before it
+            targets = 0 if label == "closed" else 2 * NX * NZ
+            for var in ("points_xout_fwd", "points_xout_bwd"):
+                if mapped[var] != targets:
+                    failures.append(f"{name}: {var} = {mapped[var]}, not {targets}")
     assert not failures, failures
