@@ -3,6 +3,7 @@
 #include <bout/field2d.hxx>
 #include <bout/mesh.hxx>
 #include <bout/metric_tensor.hxx>
+#include <bout/paralleltransform.hxx>
 #include <bout/tokamak_coordinates.hxx>
 #include <bout/utils.hxx>
 
@@ -78,7 +79,14 @@ TokamakCoordinates set_tokamak_coordinates(Mesh& mesh, BoutReal Lbar, BoutReal B
 
 MetricNormaliser TokamakOrFCIMetricNormaliser(const Mesh* mesh, BoutReal Bnorm,
                                               BoutReal rho_s0) {
-  if (mesh->isFci()) {
+  // The cells of a field-aligned grid stored as a list (ShiftedMetricMap)
+  // keep the metric of that grid, in tokamak coordinates
+  const auto coords = mesh->getCoordinatesConst();
+  const bool cell_list =
+      coords != nullptr and coords->hasParallelTransform()
+      and dynamic_cast<const ShiftedMetricMap*>(&coords->getParallelTransform())
+              != nullptr;
+  if (mesh->isFci() and not cell_list) {
     return {.g{SQ(rho_s0)}, .J{rho_s0 * rho_s0 * rho_s0}, .Bxy{Bnorm}};
   }
   return {.g11{1 / SQ(Bnorm * rho_s0)},
