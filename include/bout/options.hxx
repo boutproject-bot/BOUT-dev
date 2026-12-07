@@ -851,8 +851,11 @@ public:
   static std::string getDefaultSource();
 
   /// API for delayed loading of data from the grid file
-  /// Currently only for 3D data
-  using lazyLoadFunction = std::unique_ptr<std::function<Tensor<BoutReal>(
+  /// For 3D data (lazyLoadFunction) and 1D arrays (LazyLoad1D). A lazily
+  /// read tree keeps its file open while it, or a copy, is alive, so the
+  /// file cannot be written to meanwhile; read with lazy = false for that.
+  /// Copies of an Options share the function. Setting a value removes it
+  using lazyLoadFunction = std::shared_ptr<const std::function<Tensor<BoutReal>(
       int xstart, int xend, int ystart, int yend, int zstart, int zend)>>;
   void setLazyLoad(lazyLoadFunction func) { lazyLoad = std::move(func); }
   /// Load and get a chunk of the data
@@ -861,13 +864,28 @@ public:
     ASSERT1(lazyLoad != nullptr);
     return (*lazyLoad)(xstart, xend, ystart, yend, zstart, zend);
   }
+  /// Delayed loading of 1D arrays: read \p count values, starting at
+  /// index \p start, into \p out
+  struct LazyLoad1D {
+    std::function<void(int start, int count, int* out)> read_int;
+    std::function<void(int start, int count, BoutReal* out)> read_real;
+  };
+  void setLazyLoad1D(std::shared_ptr<const LazyLoad1D> func) {
+    lazyLoad1D = std::move(func);
+  }
+  /// Get values [start, start + count) of a 1D array (T is int or
+  /// BoutReal). If the array is not loaded, only these values are read
+  template <typename T>
+  std::vector<T> getRange(int start, int count) const;
   /// Some backends support to only read the data when needed.  This
   /// allows to check whether the data is loaded, or whether it needs
-  /// to be loaded by doLazyLoad.
-  bool is_loaded() const { return lazyLoad == nullptr; }
+  /// to be loaded by doLazyLoad or getRange.
+  bool is_loaded() const { return lazyLoad == nullptr and lazyLoad1D == nullptr; }
   /// Get the shape of the value
   std::vector<int> getShape() const;
   void setLazyShape(std::vector<int> shape) { lazy_shape = std::move(shape); }
+  /// The value, read in full if it is not loaded
+  ValueType getLoadedValue() const;
 
 private:
   /// The source label given to default values
@@ -883,6 +901,8 @@ private:
 
   // Function to load data
   lazyLoadFunction lazyLoad{nullptr};
+  // Functions to load ranges of 1D arrays
+  std::shared_ptr<const LazyLoad1D> lazyLoad1D{nullptr};
   // Shape of underlying data
   std::vector<int> lazy_shape;
 
@@ -898,6 +918,10 @@ private:
     attributes["source"] = std::move(source);
     value_used = false;
     is_section = false;
+    // The value replaces any data still to be loaded
+    lazyLoad = nullptr;
+    lazyLoad1D = nullptr;
+    lazy_shape.clear();
   }
 
   template <typename T>
