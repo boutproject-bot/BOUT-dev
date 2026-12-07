@@ -52,7 +52,8 @@ public:
     }
   }
 
-  /// Return true if this boundary in the lower direction contains point \p ind
+  /// Return true if this boundary in the lower direction contains point \p ind,
+  /// that is if the lower face of that cell is on the boundary
   bool containsLower(const Ind3D& ind) const { return _contains_lower[ind]; }
   /// Return true if this boundary in the upper direction contains point \p ind
   bool containsUpper(const Ind3D& ind) const { return _contains_upper[ind]; }

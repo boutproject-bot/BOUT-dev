@@ -9,6 +9,8 @@
 
 #include <fmt/format.h>
 
+#include <cstdlib>
+
 #include <vector>
 
 int main(int argc, char** argv) {
@@ -59,6 +61,27 @@ int main(int argc, char** argv) {
     for (int i = -mesh->ystart; i <= mesh->ystart; ++i) {
       dump[fmt::format("ybndry_{}", i)] = fields[i + mesh->ystart];
     }
+
+    // Which cells the boundary says it contains in each direction, and how
+    // many steps along the field the boundary is from each cell (0: none)
+    Field3D contains_upper{0.0};
+    Field3D contains_lower{0.0};
+    Field3D steps_upper{0.0};
+    Field3D steps_lower{0.0};
+    for (auto* field : {&contains_upper, &contains_lower, &steps_upper, &steps_lower}) {
+      field->allocate();
+    }
+    BOUT_FOR(i, contains_upper.getRegion("RGN_NOBNDRY")) {
+      contains_upper[i] = ybndry.contains<+1>(i) ? 1.0 : 0.0;
+      contains_lower[i] = ybndry.contains<-1>(i) ? 1.0 : 0.0;
+    }
+    ybndry.iter([&](const auto& pnt) {
+      (pnt.dir() > 0 ? steps_upper : steps_lower)[pnt.ind()] = std::abs(pnt.offset());
+    });
+    dump["contains_upper"] = contains_upper;
+    dump["contains_lower"] = contains_lower;
+    dump["steps_upper"] = steps_upper;
+    dump["steps_lower"] = steps_lower;
   }
 
   bout::writeDefaultOutputFile(dump);

@@ -85,3 +85,28 @@ def test_fci_boundary():
         expected = np.where(both, 0, 1)
         assert_allclose(valid[here], expected[here], err_msg=k)
         assert np.all(valid[~here] == -1), k
+
+
+def test_fci_boundary_two_slices():
+    """With two parallel slices in each direction, a field line that ends
+    after its first step also has a boundary point, with offset 2. The
+    boundary must contain only the cells whose own face is on it (offset 1):
+    the finite-volume operators give those cells the boundary flux."""
+    if not os.path.exists(os.path.join(os.path.dirname(__file__), "grid2.fci.nc")):
+        pytest.skip("grid2.fci.nc not found")
+    os.makedirs("data2", exist_ok=True)
+    with open("data/BOUT.inp") as source, open("data2/BOUT.inp", "w") as target:
+        target.write(source.read())
+    launch_safe(
+        "./get_par_bndry -d data2 MYG=2 mesh:file=grid2.fci.nc", nproc=1, pipe=True
+    )
+
+    def get(name):
+        return _collect(name, info=False, path="data2", xguards=False, yguards=False)
+
+    for side in ("upper", "lower"):
+        steps = get(f"steps_{side}")
+        contains = get(f"contains_{side}")
+        assert np.any(steps == 1), f"no cell at the {side} boundary"
+        assert np.any(steps == 2), f"no field line ends after its first step ({side})"
+        assert_allclose(contains, (steps == 1).astype(float), err_msg=side)

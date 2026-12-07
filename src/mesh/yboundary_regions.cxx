@@ -4,6 +4,7 @@
 #include "bout/field_data.hxx"
 #include "bout/mesh.hxx"
 
+#include <cstdlib>
 #include <memory>
 
 namespace bout::boundary {
@@ -31,8 +32,13 @@ YBoundary::YBoundary(const Mesh& mesh, bool lower, bool upper)
     }
   }
 
-  // Cache boundary regions
+  // Cache boundary regions: the cells whose own face is on the boundary.
+  // With several parallel slices a field line that ends after its first
+  // step also has a point, but the face next to its cell is in the domain
   iter([&](const BoundaryIterator auto& point) {
+    if (std::abs(point.offset()) != 1) {
+      return;
+    }
     if (point.dir() == 1) {
       _contains_upper[point.ind()] = true;
     } else if (point.dir() == -1) {

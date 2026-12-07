@@ -20,6 +20,20 @@ if(zoidberg_FOUND)
     IMPLICIT_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}
     COMMENT "Creating test-fci-boundary grid file"
   )
-  add_custom_target(test-fci-boundary-grid DEPENDS ${gridfile})
+  # A small grid with two parallel slices in each direction
+  set(gridfile2 ${CMAKE_CURRENT_BINARY_DIR}/grid2.fci.nc)
+  add_custom_command(
+    OUTPUT ${gridfile2}
+    COMMAND
+      ${CMAKE_COMMAND} -E env PYTHONPATH=${BOUT_PYTHONPATH}:$ENV{PYTHONPATH}
+      ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/grid.py ${gridfile2} 2
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    DEPENDS
+      ${CMAKE_CURRENT_BINARY_DIR}/../../../tools/pylib/boutconfig/__init__.py
+    DEPENDS grid.py
+    IMPLICIT_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}
+    COMMENT "Creating test-fci-boundary grid file with two slices"
+  )
+  add_custom_target(test-fci-boundary-grid DEPENDS ${gridfile} ${gridfile2})
   add_dependencies(test-fci-boundary test-fci-boundary-grid)
 endif()
