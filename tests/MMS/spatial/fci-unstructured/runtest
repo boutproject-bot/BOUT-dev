@@ -131,14 +131,14 @@ def gridfile(n: int) -> str:
 ZOIDBERG_K2 = "k2" in inspect.signature(zu.build_grid_data).parameters
 
 
-# Dirichlet wall nodes inside the x range (wall_layout = 1, MXG = 1); the
-# error norms are over RGN_EVOLVING (see fci_mms.cxx)
+# Dirichlet wall nodes inside the x range (grid integer wall_layout = 1,
+# MXG = 1); the error norms are over RGN_EVOLVING (see fci_mms.cxx)
 WALL_LAYOUT = 1
 
 
 def make_test_grid(family: str, n: int, filename: str, k2: bool = True):
     options = {"k2": k2} if ZOIDBERG_K2 else {}
-    zu.make_test_grid(family, n, filename=filename, wall_layout=WALL_LAYOUT, **options)
+    zu.make_test_grid(family, n, filename=filename, **options)
 
 
 def has_k2(filename: str) -> bool:
@@ -160,7 +160,7 @@ def make_centroid_grid(n: int, filename: str):
     """bout_mms_iso grid with the unknowns at the dual-cell centroids"""
     pol, field, layout = zu.family_spec("bout_mms_iso", n)
     pol.use_centroid_dofs()
-    zu.make_unstructured_grid(filename, pol, field, **layout, wall_layout=WALL_LAYOUT)
+    zu.make_unstructured_grid(filename, pol, field, **layout)
 
 
 K2_PARTS = ("k2-cyl", "k2-iso", "k2-centroid")

@@ -72,7 +72,6 @@ def make_wall_grid():
         yperiodic=False,
         walls_y=True,
         dirichlet_walls=True,
-        wall_layout=1,
         wall_placement="ends",
     )
     with Dataset(WALL_GRID) as f:
@@ -80,7 +79,7 @@ def make_wall_grid():
 
 
 def test_dagp_unstructured_batch():
-    make_test_grid("bout_mms_cyl", 32, filename="grid.fci.nc", ny=3, wall_layout=1)
+    make_test_grid("bout_mms_cyl", 32, filename="grid.fci.nc", ny=3)
     kind = make_wall_grid()
     build_and_log("Perpendicular operator batch call")
 

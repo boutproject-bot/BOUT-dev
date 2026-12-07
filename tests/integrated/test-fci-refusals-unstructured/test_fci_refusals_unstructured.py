@@ -67,7 +67,7 @@ def run(path, nproc, args):
 
 
 def test_fci_refusals_unstructured():
-    make_test_grid("bout_mms_cyl", 8, filename=GRID, ny=4, wall_layout=1)
+    make_test_grid("bout_mms_cyl", 8, filename=GRID, ny=4)
     build_and_log("Refusals on unstructured meshes")
 
     controls = {

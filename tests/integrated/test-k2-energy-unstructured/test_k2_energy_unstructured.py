@@ -86,9 +86,7 @@ def make_grid(filename):
         )
         for j in range(NY)
     ]
-    planes = gmsh_planes(
-        outers, mesh_size=MESH_SIZE, dirichlet_walls=True, wall_layout=1
-    )
+    planes = gmsh_planes(outers, mesh_size=MESH_SIZE, dirichlet_walls=True)
     field = Slab(By=1.0, Bz=0.05, xcentre=0.0, Bzprime=0.1)
     grid, data, stats = make_unstructured_grid(
         filename,
@@ -99,7 +97,6 @@ def make_grid(filename):
         yperiodic=False,
         walls_y=True,
         dirichlet_walls=True,
-        wall_layout=1,
     )
     assert all(p.centroid_dofs for p in planes)
     print(

@@ -132,7 +132,6 @@ def make_grid(name, placement):
         ny=NY,
         Ly=2 * np.pi,
         dirichlet_walls=True,
-        wall_layout=1,
         wall_placement=placement,
         k2=False,
     )
@@ -172,7 +171,6 @@ def wall_rank_grid():
         ny=NY,
         Ly=2 * np.pi,
         dirichlet_walls=True,
-        wall_layout=1,
         wall_placement="ends",
         k2=False,
     )
@@ -294,7 +292,6 @@ def nowall_grid():
         ny=NY,
         Ly=2 * np.pi,
         dirichlet_walls=False,
-        wall_layout=1,
         k2=False,
     )
     return name
@@ -344,7 +341,6 @@ def layout0_grid():
         ny=NY,
         Ly=2 * np.pi,
         dirichlet_walls=True,
-        wall_layout=1,
         wall_placement="ends",
         k2=False,
     )

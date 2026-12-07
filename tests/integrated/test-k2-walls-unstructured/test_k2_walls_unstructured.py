@@ -76,7 +76,6 @@ def make_grid():
         yperiodic=False,
         walls_y=True,
         dirichlet_walls=True,
-        wall_layout=1,
         wall_placement="ends",
     )
     with Dataset(GRID) as f:
