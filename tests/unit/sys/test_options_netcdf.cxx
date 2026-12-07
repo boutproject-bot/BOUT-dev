@@ -435,6 +435,29 @@ TEST_F(OptionsNetCDFTest, GetRangeNotArray) {
   EXPECT_THROW(options["tensor"].getRange<int>(0, 1), BoutException);
 }
 
+TEST_F(OptionsNetCDFTest, LazyReadTensorInt) {
+  {
+    Options options{{"tensor", testTensorInt()}};
+    OptionsIO::create(filename)->write(options);
+  }
+
+  Options data = OptionsIO::create(filename)->read();
+
+  EXPECT_FALSE(data["tensor"].is_loaded());
+  EXPECT_EQ(data["tensor"].getShape(), (std::vector<int>{6, 3, 4}));
+  EXPECT_EQ(toVector(data["tensor"].as<Tensor<int>>()), toVector(testTensorInt()));
+
+  // Chunk (x = 1, y = 1..2, z = 2..3)
+  const auto expected = testTensorInt();
+  const auto chunk = data["tensor"].doLazyLoad(1, 1, 1, 2, 2, 3);
+  EXPECT_EQ(chunk.shape(), std::make_tuple(1, 2, 2));
+  for (int y = 0; y < 2; ++y) {
+    for (int z = 0; z < 2; ++z) {
+      EXPECT_EQ(chunk(0, y, z), expected(1, y + 1, z + 2));
+    }
+  }
+}
+
 TEST_F(OptionsNetCDFTest, LazyReadAsTensor) {
   {
     Options options{{"tensor", testTensorReal()}};

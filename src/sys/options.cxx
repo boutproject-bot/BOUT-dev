@@ -1135,7 +1135,16 @@ Options::ValueType Options::getLoadedValue() const {
     throw BoutException("Option {:s}: cannot load data of shape {}", full_name,
                         lazy_shape);
   }
-  return doLazyLoad(0, lazy_shape[0] - 1, 0, lazy_shape[1] - 1, 0, lazy_shape[2] - 1);
+  const auto tensor =
+      doLazyLoad(0, lazy_shape[0] - 1, 0, lazy_shape[1] - 1, 0, lazy_shape[2] - 1);
+  if (bout::utils::holds_alternative<Tensor<int>>(value)) {
+    // Integer data, read as BoutReal
+    Tensor<int> result(lazy_shape[0], lazy_shape[1], lazy_shape[2]);
+    std::transform(std::begin(tensor), std::end(tensor), std::begin(result),
+                   [](BoutReal x) { return static_cast<int>(std::lround(x)); });
+    return result;
+  }
+  return tensor;
 }
 
 template <typename T>

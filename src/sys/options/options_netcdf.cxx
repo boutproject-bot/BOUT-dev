@@ -140,9 +140,14 @@ void readGroup(const std::string& filename, const NcGroup& group, Options& resul
       break;
     }
     case 3: {
-      if (var_type == ncDouble or var_type == ncFloat) {
+      if (var_type == ncDouble or var_type == ncFloat or var_type == ncInt) {
         if (file) {
-          result[var_name] = Tensor<double>(0, 0, 0);
+          // The placeholder keeps the type; the chunks are read as double
+          if (var_type == ncInt) {
+            result[var_name] = Tensor<int>(0, 0, 0);
+          } else {
+            result[var_name] = Tensor<double>(0, 0, 0);
+          }
           const auto s2i = [](size_t s) {
             if (s > INT_MAX) {
               throw BoutException("BadCast {} > {}", s, INT_MAX);
@@ -174,6 +179,12 @@ void readGroup(const std::string& filename, const NcGroup& group, Options& resul
                     var.getVar(index, count, value.begin());
                     return value;
                   }));
+        } else if (var_type == ncInt) {
+          Tensor<int> value(static_cast<int>(dims[0].getSize()),
+                            static_cast<int>(dims[1].getSize()),
+                            static_cast<int>(dims[2].getSize()));
+          var.getVar(value.begin());
+          result[var_name] = value;
         } else {
           Tensor<double> value(static_cast<int>(dims[0].getSize()),
                                static_cast<int>(dims[1].getSize()),
@@ -181,12 +192,6 @@ void readGroup(const std::string& filename, const NcGroup& group, Options& resul
           var.getVar(value.begin());
           result[var_name] = value;
         }
-      } else if (var_type == ncInt) {
-        Tensor<int> value(static_cast<int>(dims[0].getSize()),
-                          static_cast<int>(dims[1].getSize()),
-                          static_cast<int>(dims[2].getSize()));
-        var.getVar(value.begin());
-        result[var_name] = value;
       }
     }
     }
