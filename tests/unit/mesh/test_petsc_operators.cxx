@@ -101,6 +101,36 @@ TEST_F(PetscMappingTest, not_a_permutation) {
       BoutException);
 }
 
+TEST_F(PetscMappingTest, negative_stored_index) {
+  // Stored indices {-1, 0} for a space of 2: PETSc ignores the negative column,
+  // so the numbers add up but the column sums are 0 and 1. Builds with
+  // CHECK >= 1 stop earlier, at the assertion on the sign; others at the
+  // permutation check. Both are a BoutException
+  try {
+    PetscLegMapping mapping(2, {-1, 0});
+    FAIL() << "No exception";
+  } catch (const BoutException& e) {
+    const std::string what = e.what();
+    EXPECT_TRUE(what.find("stored_col >= 0") != std::string::npos
+                or what.find("not a permutation of [0, 2)") != std::string::npos)
+        << what;
+  }
+}
+
+TEST_F(PetscMappingTest, empty_space) {
+  // No cells at all: a 0 x 0 mapping, as before the permutation check
+  const Field3D cell_number{-1.0};
+  const Field3D forward_cell_number{-1.0};
+  const Field3D backward_cell_number{-1.0};
+
+  EXPECT_NO_THROW(
+      PetscCellMapping(cell_number, forward_cell_number, backward_cell_number, 0));
+  const PetscCellMapping mapping(cell_number, forward_cell_number, backward_cell_number,
+                                 0);
+  EXPECT_EQ(0, mapping.localSize());
+  EXPECT_EQ(0, mapping.globalSize());
+}
+
 namespace {
 /// Grid source with 1D arrays that records the ranges that are read
 class RecordingSource : public GridDataSource {
@@ -247,7 +277,16 @@ TEST_F(PetscMappingTest, read_local_csr_ranges) {
   // A read that fails is reported as the same error on all ranks, after the
   // collective, not as an exception of the source
   source->fail_on = "m_weights";
-  EXPECT_THROW(bout::petsc::readLocalCSR(&localmesh, spec, {0}), BoutException);
+  try {
+    bout::petsc::readLocalCSR(&localmesh, spec, {0});
+    FAIL() << "No exception";
+  } catch (const BoutException& e) {
+    EXPECT_NE(std::string(e.what()).find(
+                  "m: reading the rows of the ranks failed (first on rank 0, see its "
+                  "log)"),
+              std::string::npos)
+        << e.what();
+  }
 }
 
 // A source that does not tell the sizes of its arrays (empty shape, e.g.

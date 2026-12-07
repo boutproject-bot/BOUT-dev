@@ -258,8 +258,9 @@ void PetscIndexMapping::buildPermutation(PetscInt nlocal, PetscInt nglobal,
   // owned by exactly one rank (PETSc checks only that the numbers add up). The
   // column sums of the matrix are then all 1. The check is collective, so all
   // ranks fail together with the same error; the mappings are destroyed with the
-  // base class
-  {
+  // base class. An empty space has nothing to check (PETSc's VecMin/VecMax of an
+  // empty vector are +/-PETSC_MAX_REAL)
+  if (nglobal > 0) {
     Vec ones{nullptr};
     Vec column_sums{nullptr};
     BOUT_DO_PETSC(MatCreateVecs(mat_stored_to_petsc, &column_sums, &ones));
