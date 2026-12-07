@@ -37,6 +37,7 @@ PetscIndexMapping::~PetscIndexMapping() {
   }
 }
 
+namespace bout::petsc {
 namespace {
 /// A 1D array of the grid source. Ranges of it are read when the source tells
 /// the size of the array without reading it. Otherwise (e.g. GridFromOptions: an
@@ -51,7 +52,7 @@ public:
     } else {
       ranged = false;
       if (mesh->get(full, this->name) != 0) {
-        throw BoutException("PetscOperators requires array '{}'", this->name);
+        throw BoutException("Grid array '{}' not found", this->name);
       }
       array_size = full.size();
     }
@@ -66,7 +67,7 @@ public:
     }
     std::vector<T> result;
     if (mesh->get(result, name, len, offset) != 0) {
-      throw BoutException("PetscOperators requires array '{}'", name);
+      throw BoutException("Grid array '{}' not found", name);
     }
     return result;
   }
@@ -114,40 +115,64 @@ LocalCSR readLocalCSR(Mesh* mesh, const CSRSpec& spec,
   }
 
   // The entries of the owned rows. Rows that are next to each other in the file
-  // are read together
+  // are read together. The number of entries is known from rows
   LocalCSR local;
-  int run_start{0};
-  int run_end{0};
+  std::size_t n_owned{0};
   for (const int stored_row : local_rows) {
     if (stored_row >= 0 and stored_row < spec.n_rows) {
-      const int start = rows[stored_row];
-      const int end = rows[stored_row + 1];
-      if (start != run_end) {
-        appendRun(columns, weights, run_start, run_end, local);
-        run_start = start;
+      n_owned += rows[stored_row + 1] - rows[stored_row];
+    }
+  }
+  // Reading can fail on one rank only (I/O error, out of memory). That must not
+  // leave the other ranks waiting in the collective below: the failure is
+  // reported through it
+  std::array<int, 2> bad{0, 0}; // 1: column outside the range (and which), 2: read failed
+  try {
+    local.cols.reserve(n_owned);
+    local.weights.reserve(n_owned);
+    int run_start{0};
+    int run_end{0};
+    for (const int stored_row : local_rows) {
+      if (stored_row >= 0 and stored_row < spec.n_rows) {
+        const int start = rows[stored_row];
+        const int end = rows[stored_row + 1];
+        if (start != run_end) {
+          appendRun(columns, weights, run_start, run_end, local);
+          run_start = start;
+        }
+        run_end = end;
       }
-      run_end = end;
+      local.ptr.push_back(static_cast<int>(local.cols.size()) + (run_end - run_start));
     }
-    local.ptr.push_back(static_cast<int>(local.cols.size()) + (run_end - run_start));
-  }
-  appendRun(columns, weights, run_start, run_end, local);
+    appendRun(columns, weights, run_start, run_end, local);
 
-  // Columns, on the owned entries. No rank throws before all have taken part in
-  // the collective, so that all fail together
-  std::array<int, 2> bad{0, 0}; // found, column
-  for (const int column : local.cols) {
-    if (column < 0 or column >= spec.n_cols) {
-      bad = {1, column};
-      break;
+    // Columns, on the owned entries
+    for (const int column : local.cols) {
+      if (column < 0 or column >= spec.n_cols) {
+        bad = {1, column};
+        break;
+      }
     }
+  } catch (const std::exception& e) {
+    output_error.write("Rank {}: reading {} failed: {}\n", BoutComm::rank(), spec.name,
+                       e.what());
+    bad = {2, 0};
   }
+
+  // No rank throws before all have taken part in the collective, so that all
+  // fail together
   std::vector<int> found(2 * BoutComm::size());
   MPI_Allgather(bad.data(), 2, MPI_INT, found.data(), 2, MPI_INT, BoutComm::get());
   for (int rank = 0; rank < BoutComm::size(); ++rank) {
-    if (found[2 * rank] != 0) {
+    if (found[2 * rank] == 1) {
       throw BoutException(
           "{}_columns: {} {} outside [0, {} = {}) (first found on rank {})", spec.name,
           spec.column_kind, found[(2 * rank) + 1], spec.n_cols_name, spec.n_cols, rank);
+    }
+    if (found[2 * rank] == 2) {
+      throw BoutException("{}: reading the rows of the ranks failed (first on rank {}, "
+                          "see its log)",
+                          spec.name, rank);
     }
   }
   return local;
@@ -186,6 +211,7 @@ std::vector<BoutReal> readLocalValues(Mesh* mesh, const std::string& name,
   }
   return result;
 }
+} // namespace bout::petsc
 
 PetscInt PetscIndexMapping::storedToPetsc(int stored_index) const {
   auto it = local_stored_to_petsc.find(stored_index);
@@ -227,6 +253,31 @@ void PetscIndexMapping::buildPermutation(PetscInt nlocal, PetscInt nglobal,
   }
   BOUT_DO_PETSC(MatAssemblyBegin(mat_stored_to_petsc, MAT_FINAL_ASSEMBLY));
   BOUT_DO_PETSC(MatAssemblyEnd(mat_stored_to_petsc, MAT_FINAL_ASSEMBLY));
+
+  // The stored indices of all ranks must be a permutation of [0, nglobal): each
+  // owned by exactly one rank (PETSc checks only that the numbers add up). The
+  // column sums of the matrix are then all 1. The check is collective, so all
+  // ranks fail together with the same error; the mappings are destroyed with the
+  // base class
+  {
+    Vec ones{nullptr};
+    Vec column_sums{nullptr};
+    BOUT_DO_PETSC(MatCreateVecs(mat_stored_to_petsc, &column_sums, &ones));
+    BOUT_DO_PETSC(VecSet(ones, 1.0));
+    BOUT_DO_PETSC(MatMultTranspose(mat_stored_to_petsc, ones, column_sums));
+    PetscReal lowest{0.0};
+    PetscReal highest{0.0};
+    BOUT_DO_PETSC(VecMin(column_sums, nullptr, &lowest));
+    BOUT_DO_PETSC(VecMax(column_sums, nullptr, &highest));
+    BOUT_DO_PETSC(VecDestroy(&ones));
+    BOUT_DO_PETSC(VecDestroy(&column_sums));
+    if (lowest != 1.0 or highest != 1.0) {
+      throw BoutException("The stored indices of a space of {} rows are not a "
+                          "permutation of [0, {}): some are owned by no rank, or by "
+                          "more than one",
+                          nglobal, nglobal);
+    }
+  }
   // Transpose to map petsc indices to stored mesh indices
   BOUT_DO_PETSC(
       MatTranspose(mat_stored_to_petsc, MAT_INITIAL_MATRIX, &mat_petsc_to_stored));
@@ -414,23 +465,23 @@ PetscOperators::PetscOperators(Mesh* mesh)
 }
 
 PetscForwardOperator PetscOperators::forward() const {
-  const CSRSpec spec{
+  const bout::petsc::CSRSpec spec{
       "forward",        static_cast<int>(forward_leg_mapping->globalSize()),
       "n_forward_legs", static_cast<int>(cell_mapping->globalSize()),
       "total_cells",    "cell index"};
   return PetscForwardOperator(
       forward_leg_mapping, cell_mapping,
-      readLocalCSR(mesh, spec, forward_leg_mapping->localStoredIndices()));
+      bout::petsc::readLocalCSR(mesh, spec, forward_leg_mapping->localStoredIndices()));
 }
 
 PetscBackwardOperator PetscOperators::backward() const {
-  const CSRSpec spec{
+  const bout::petsc::CSRSpec spec{
       "backward",        static_cast<int>(backward_leg_mapping->globalSize()),
       "n_backward_legs", static_cast<int>(cell_mapping->globalSize()),
       "total_cells",     "cell index"};
   return PetscBackwardOperator(
       backward_leg_mapping, cell_mapping,
-      readLocalCSR(mesh, spec, backward_leg_mapping->localStoredIndices()));
+      bout::petsc::readLocalCSR(mesh, spec, backward_leg_mapping->localStoredIndices()));
 }
 
 template <typename LegTag>
@@ -674,14 +725,15 @@ Operator PetscOperators::readK2Operator(const std::string& direction,
                                         const PetscLegMappingPtr& leg_mapping) const {
   // Rows are cells, columns are legs. The checks are collective: all ranks fail
   // together
-  const CSRSpec spec{fmt::format("k2_{}", direction),
-                     meshGetInt("total_cells"),
-                     "total_cells",
-                     static_cast<int>(leg_mapping->globalSize()),
-                     fmt::format("n_{}_legs", direction),
-                     "leg index"};
-  return Operator(cell_mapping, leg_mapping,
-                  readLocalCSR(mesh, spec, cell_mapping->localStoredIndices()));
+  const bout::petsc::CSRSpec spec{fmt::format("k2_{}", direction),
+                                  meshGetInt("total_cells"),
+                                  "total_cells",
+                                  static_cast<int>(leg_mapping->globalSize()),
+                                  fmt::format("n_{}_legs", direction),
+                                  "leg index"};
+  return Operator(
+      cell_mapping, leg_mapping,
+      bout::petsc::readLocalCSR(mesh, spec, cell_mapping->localStoredIndices()));
 }
 
 bool PetscOperators::Parallel::hasK2() const {

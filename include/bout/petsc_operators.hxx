@@ -571,10 +571,11 @@ PetscCellVector makePetscCellVector(const PetscCellMappingPtr& mapping,
 /// @returns A newly allocated Field3D with split parallel slices.
 Field3D toField3D(const PetscCellVector& vec, const Field3D& prototype);
 
+namespace bout::petsc {
 /// @brief The rows of a CSR matrix that this rank owns, in stored numbering.
 ///
 /// Row @c i of this structure is the row <tt>local_rows[i]</tt> of the matrix,
-/// where @c local_rows is the list given to @ref readLocalCSR, normally
+/// where @c local_rows is the list given to @ref bout::petsc::readLocalCSR, normally
 /// @ref PetscIndexMapping::localStoredIndices. The entries of row @c i are
 /// <tt>cols[ptr[i]] ... cols[ptr[i + 1] - 1]</tt> and the same range of @c weights.
 struct LocalCSR {
@@ -583,7 +584,7 @@ struct LocalCSR {
   std::vector<BoutReal> weights; ///< Weights of the entries
 };
 
-/// @brief Names and sizes of a CSR matrix in the grid, for @ref readLocalCSR
+/// @brief Names and sizes of a CSR matrix in the grid, for @ref bout::petsc::readLocalCSR
 struct CSRSpec {
   /// The grid variables are @c name_rows, @c name_columns and @c name_weights
   std::string name;
@@ -627,7 +628,7 @@ std::vector<T> readGridArray(Mesh* mesh, const std::string& name);
 
 /// @brief Read the values of a 1D array of the grid at the given indices.
 ///
-/// Only the ranges of the array that are needed are read, as in @ref readLocalCSR.
+/// Only the ranges of the array that are needed are read, as in @ref bout::petsc::readLocalCSR.
 ///
 /// @param mesh    Mesh with the grid source.
 /// @param name    Name of the array
@@ -635,6 +636,7 @@ std::vector<T> readGridArray(Mesh* mesh, const std::string& name);
 /// @returns One value for each index.
 std::vector<BoutReal> readLocalValues(Mesh* mesh, const std::string& name,
                                       const std::vector<int>& indices);
+} // namespace bout::petsc
 
 /// @brief Type-safe sparse linear operator mapping from one space to another.
 ///
@@ -683,10 +685,10 @@ public:
   /// @param out_mapping Shared mapping for the output (row) space.
   /// @param in_mapping  Shared mapping for the input (column) space.
   /// @param local       The rows of this rank, in the order of
-  ///                    @c out_mapping->localStoredIndices(), see @ref readLocalCSR.
+  ///                    @c out_mapping->localStoredIndices(), see @ref bout::petsc::readLocalCSR.
   PetscOperator(std::shared_ptr<const PetscIndexMapping> out_mapping,
                 std::shared_ptr<const PetscIndexMapping> in_mapping,
-                const LocalCSR& local)
+                const bout::petsc::LocalCSR& local)
       : out_mapping(std::move(out_mapping)), in_mapping(std::move(in_mapping)) {
     assembleFromCSR(local);
     disableInodes();
@@ -891,9 +893,9 @@ private:
   /// @param rows    CSR row-pointer array (size = total_stored_rows + 1).
   /// @param cols    CSR column-index array in stored (mesh-file) numbering.
   /// @param weights CSR nonzero-value array.
-  LocalCSR ownedRows(const Array<int>& rows, const Array<int>& cols,
-                     const Array<BoutReal>& weights) const {
-    LocalCSR local;
+  bout::petsc::LocalCSR ownedRows(const Array<int>& rows, const Array<int>& cols,
+                                  const Array<BoutReal>& weights) const {
+    bout::petsc::LocalCSR local;
     for (const int stored_row : out_mapping->localStoredIndices()) {
       if (stored_row >= 0 && stored_row + 1 < static_cast<int>(rows.size())) {
         for (int index = rows[stored_row]; index < rows[stored_row + 1]; ++index) {
@@ -914,8 +916,8 @@ private:
   /// by post-multiplying the assembled temporary by
   /// @c in_mapping->getPetscToStored() to convert to PETSc column ordering.
   ///
-  /// @param local The rows of this rank, one for each local row. See @ref LocalCSR.
-  void assembleFromCSR(const LocalCSR& local) {
+  /// @param local The rows of this rank, one for each local row. See @ref bout::petsc::LocalCSR.
+  void assembleFromCSR(const bout::petsc::LocalCSR& local) {
     const UniqueMat temp{new Mat{nullptr}};
     BOUT_DO_PETSC(MatCreate(BoutComm::get(), temp.get()));
     BOUT_DO_PETSC(MatSetType(*temp, MATMPIAIJ));
@@ -1338,7 +1340,7 @@ private:
   /// @brief Load a leg-weight vector from a named mesh array.
   ///
   /// Reads the values of the flat array @p name from the mesh that this rank owns
-  /// (see @ref readLocalValues), and puts them into the local PETSc vector in the
+  /// (see @ref bout::petsc::readLocalValues), and puts them into the local PETSc vector in the
   /// order of the mapping's stored index list. Stored indices that are out of range
   /// are assigned weight 0.
   ///
@@ -1349,7 +1351,8 @@ private:
   template <typename LegVector>
   LegVector loadLegWeights(const std::string& name,
                            std::shared_ptr<const PetscLegMapping> mapping) const {
-    const auto values = readLocalValues(mesh, name, mapping->localStoredIndices());
+    const auto values =
+        bout::petsc::readLocalValues(mesh, name, mapping->localStoredIndices());
     LegVector out(mapping);
     PetscScalar* x{nullptr};
     BOUT_DO_PETSC(VecGetArray(out.raw(), &x));

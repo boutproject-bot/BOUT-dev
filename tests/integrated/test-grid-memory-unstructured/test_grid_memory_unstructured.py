@@ -139,6 +139,8 @@ def test_grid_memory_unstructured():
     build_and_log("Memory use of the grid arrays")
 
     full = run("grid_full.fci.nc", "data_full")
+    if "trim" not in full:
+        pytest.skip("needs glibc (malloc_trim)")
     stripped = run("grid_stripped.fci.nc", "data_stripped", "operators=false")
 
     MiB = 1024.0**2

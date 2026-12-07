@@ -45,10 +45,11 @@ int compareCSR(Mesh* mesh, const std::string& name,
   }
   const Operator full(out, in, rows, columns, weights);
   const Operator owned(out, in,
-                       readLocalCSR(mesh,
-                                    CSRSpec{name, static_cast<int>(out->globalSize()),
-                                            "rows", n_cols, "columns"},
-                                    out->localStoredIndices()));
+                       bout::petsc::readLocalCSR(
+                           mesh,
+                           bout::petsc::CSRSpec{name, static_cast<int>(out->globalSize()),
+                                                "rows", n_cols, "columns"},
+                           out->localStoredIndices()));
   PetscBool equal{PETSC_FALSE};
   BOUT_DO_PETSC(MatEqual(full.raw(), owned.raw(), &equal));
   output.write("{}: {}\n", name, equal ? "equal" : "DIFFERENT");

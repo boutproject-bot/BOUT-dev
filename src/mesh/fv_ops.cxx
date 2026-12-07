@@ -1183,7 +1183,7 @@ Div_a_Grad_perp_FCI_unstructured::Div_a_Grad_perp_FCI_unstructured(Mesh* mesh,
   const int n_facepoints = meshGetInt(mesh, "dagp_us_n_facepoints");
   std::vector<int> local_facepoints;
   {
-    const auto owner = readGridArray<int>(mesh, "dagp_us_facepoint_owner");
+    const auto owner = bout::petsc::readGridArray<int>(mesh, "dagp_us_facepoint_owner");
     if (static_cast<int>(owner.size()) != n_facepoints) {
       throw BoutException("dagp_us_facepoint_owner has {} entries, expected {}",
                           owner.size(), n_facepoints);
@@ -1216,8 +1216,9 @@ Div_a_Grad_perp_FCI_unstructured::Div_a_Grad_perp_FCI_unstructured(Mesh* mesh,
       throw BoutException("{}_ncols = {} does not match the grid ({})", name, ncols,
                           max_ncols);
     }
-    return readLocalCSR(mesh, CSRSpec{name, n_rows, n_rows_name, ncols, name + "_ncols"},
-                        row_mapping.localStoredIndices());
+    return bout::petsc::readLocalCSR(
+        mesh, bout::petsc::CSRSpec{name, n_rows, n_rows_name, ncols, name + "_ncols"},
+        row_mapping.localStoredIndices());
   };
   // Cells of the matrix -> face points
   const auto face_rows = [&](const std::string& name, int max_ncols, bool exact) {

@@ -6,6 +6,9 @@
 
 #include "bout/array.hxx"
 #include "bout/bout_types.hxx"
+#include "bout/boutexception.hxx"
+#include "bout/griddata.hxx"
+#include "bout/mesh.hxx"
 #include "bout/output.hxx"
 #include "bout/output_bout_types.hxx"
 #include "bout/petsc_operators.hxx"
@@ -15,7 +18,12 @@
 #include "test_extras.hxx"
 
 #include <cmath>
+#include <map>
 #include <memory>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 // Reuse the "standard" fixture for FakeMesh
@@ -76,6 +84,207 @@ TEST_F(PetscMappingTest, mapping) {
   // Two cells: one evolving and one in xin
   ASSERT_EQ(2, mapping.localSize());
   ASSERT_EQ(2, mapping.globalSize());
+}
+
+TEST_F(PetscMappingTest, not_a_permutation) {
+  Field3D cell_number{-1.0};
+  // Two cells with the same number, and no cell 1: the numbers add up to the
+  // size of the space, but are not a permutation
+  cell_number(1, 1, 0) = 0;
+  cell_number(0, 1, 1) = 0;
+
+  const Field3D forward_cell_number{-1.0};
+  const Field3D backward_cell_number{-1.0};
+
+  EXPECT_THROW(
+      PetscCellMapping(cell_number, forward_cell_number, backward_cell_number, 2),
+      BoutException);
+}
+
+namespace {
+/// Grid source with 1D arrays that records the ranges that are read
+class RecordingSource : public GridDataSource {
+public:
+  std::map<std::string, std::vector<int>> ints;
+  std::map<std::string, std::vector<BoutReal>> reals;
+  /// Does the source tell the size of its arrays (like GridFile)? If not
+  /// (like GridFromOptions) the arrays are read in full
+  bool know_shape{true};
+  /// Throw (like an I/O error) when a range of this array is read
+  std::string fail_on;
+
+  /// Ranges requested: name, offset, length
+  std::vector<std::tuple<std::string, int, int>> ranges;
+  /// Arrays read in full
+  std::vector<std::string> full;
+
+  bool hasVar(const std::string& name) const override {
+    return ints.contains(name) or reals.contains(name);
+  }
+  std::vector<int> getShape(const std::string& name) const override {
+    if (not know_shape) {
+      return {};
+    }
+    if (ints.contains(name)) {
+      return {static_cast<int>(ints.at(name).size())};
+    }
+    if (reals.contains(name)) {
+      return {static_cast<int>(reals.at(name).size())};
+    }
+    return {};
+  }
+  bool get(Mesh*, std::string&, const std::string&, const std::string&) override {
+    return false;
+  }
+  bool get(Mesh*, int&, const std::string&, int) override { return false; }
+  bool get(Mesh*, BoutReal&, const std::string&, BoutReal) override { return false; }
+  bool get(Mesh*, Field2D&, const std::string&, BoutReal, CELL_LOC) override {
+    return false;
+  }
+  bool get(Mesh*, Field3D&, const std::string&, BoutReal, CELL_LOC) override {
+    return false;
+  }
+  bool get(Mesh*, FieldPerp&, const std::string&, BoutReal, CELL_LOC) override {
+    return false;
+  }
+  bool get(Array<int>& var, const std::string& name) override {
+    return getFull(var, ints, name);
+  }
+  bool get(Array<BoutReal>& var, const std::string& name) override {
+    return getFull(var, reals, name);
+  }
+  bool get(Mesh*, std::vector<int>& var, const std::string& name, int len, int offset,
+           Direction) override {
+    return getRange(var, ints, name, len, offset);
+  }
+  bool get(Mesh*, std::vector<BoutReal>& var, const std::string& name, int len,
+           int offset, Direction) override {
+    return getRange(var, reals, name, len, offset);
+  }
+  bool hasXBoundaryGuards(Mesh*) override { return true; }
+  bool hasYBoundaryGuards() override { return true; }
+
+private:
+  template <typename Out, typename Map>
+  bool getFull(Out& var, const Map& map, const std::string& name) {
+    if (not map.contains(name)) {
+      return false;
+    }
+    full.push_back(name);
+    const auto& values = map.at(name);
+    var = Out(static_cast<int>(values.size()));
+    std::copy(values.begin(), values.end(), var.begin());
+    return true;
+  }
+  template <typename Out, typename Map>
+  bool getRange(Out& var, const Map& map, const std::string& name, int len, int offset) {
+    if (not map.contains(name)) {
+      return false;
+    }
+    if (name == fail_on) {
+      throw std::runtime_error("read failed");
+    }
+    ranges.emplace_back(name, offset, len);
+    const auto& values = map.at(name);
+    var.assign(values.begin() + offset, values.begin() + offset + len);
+    return true;
+  }
+};
+
+using Ranges = std::vector<std::tuple<std::string, int, int>>;
+} // namespace
+
+// readLocalCSR must read the whole rows array, but only the entries of the owned
+// rows of columns and weights
+TEST_F(PetscMappingTest, read_local_csr_ranges) {
+  FakeMesh localmesh{3, 3, 3};
+  auto* source = new RecordingSource;
+  localmesh.setGridDataSource(source);
+  // Row:      0      1 (empty)  2        3    4        5
+  source->ints["m_rows"] = {0, 2, 2, 5, 6, 9, 12};
+  source->ints["m_columns"] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+  source->reals["m_weights"] = {10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21};
+  const bout::petsc::CSRSpec spec{"m", 6, "rows", 12, "columns"};
+
+  // Rows next to each other in the file are read together; others separately, in
+  // the order of the owned rows. Row 7 is outside the matrix: empty
+  const std::vector<int> owned{5, 0, 1, 3, 7};
+  const auto local = bout::petsc::readLocalCSR(&localmesh, spec, owned);
+
+  EXPECT_EQ(local.ptr, (std::vector<int>{0, 3, 5, 5, 6, 6}));
+  EXPECT_EQ(local.cols, (std::vector<int>{9, 10, 11, 0, 1, 5}));
+  EXPECT_EQ(local.weights, (std::vector<BoutReal>{19, 20, 21, 10, 11, 15}));
+  // The rows array in full once; the entries of the owned rows only (6 of 12)
+  EXPECT_EQ(source->ranges, (Ranges{{"m_rows", 0, 7},
+                                    {"m_columns", 9, 3},
+                                    {"m_weights", 9, 3},
+                                    {"m_columns", 0, 2},
+                                    {"m_weights", 0, 2},
+                                    {"m_columns", 5, 1},
+                                    {"m_weights", 5, 1}}));
+  EXPECT_TRUE(source->full.empty());
+
+  // No owned rows: only the rows array
+  source->ranges.clear();
+  const auto none = bout::petsc::readLocalCSR(&localmesh, spec, {});
+  EXPECT_EQ(none.ptr, std::vector<int>{0});
+  EXPECT_TRUE(none.cols.empty());
+  EXPECT_EQ(source->ranges, (Ranges{{"m_rows", 0, 7}}));
+
+  // A column outside the range is an error, naming the rank
+  source->ints["m_columns"][4] = 12;
+  try {
+    bout::petsc::readLocalCSR(&localmesh, spec, {2});
+    FAIL() << "No exception";
+  } catch (const BoutException& e) {
+    EXPECT_NE(std::string(e.what()).find("m_columns: column index 12 outside [0, "
+                                         "columns = 12) (first found on rank 0)"),
+              std::string::npos);
+  }
+  // Not in the rows that are owned
+  EXPECT_NO_THROW(bout::petsc::readLocalCSR(&localmesh, spec, {0, 3, 4, 5}));
+
+  // A read that fails is reported as the same error on all ranks, after the
+  // collective, not as an exception of the source
+  source->fail_on = "m_weights";
+  EXPECT_THROW(bout::petsc::readLocalCSR(&localmesh, spec, {0}), BoutException);
+}
+
+// A source that does not tell the sizes of its arrays (empty shape, e.g.
+// GridFromOptions) is read in full, with the same result
+TEST_F(PetscMappingTest, read_local_csr_unknown_shape) {
+  FakeMesh localmesh{3, 3, 3};
+  auto* source = new RecordingSource;
+  source->know_shape = false;
+  localmesh.setGridDataSource(source);
+  source->ints["m_rows"] = {0, 2, 2, 5, 6, 9, 12};
+  source->ints["m_columns"] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+  source->reals["m_weights"] = {10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21};
+  const bout::petsc::CSRSpec spec{"m", 6, "rows", 12, "columns"};
+
+  const auto local = bout::petsc::readLocalCSR(&localmesh, spec, {5, 0, 1, 3, 7});
+  EXPECT_EQ(local.ptr, (std::vector<int>{0, 3, 5, 5, 6, 6}));
+  EXPECT_EQ(local.cols, (std::vector<int>{9, 10, 11, 0, 1, 5}));
+  EXPECT_EQ(local.weights, (std::vector<BoutReal>{19, 20, 21, 10, 11, 15}));
+  EXPECT_TRUE(source->ranges.empty());
+  EXPECT_EQ(source->full, (std::vector<std::string>{"m_rows", "m_columns", "m_weights"}));
+
+  // Missing array: an error, not "unknown"
+  EXPECT_THROW(
+      bout::petsc::readLocalCSR(&localmesh, {"missing", 6, "rows", 12, "c"}, {0}),
+      BoutException);
+}
+
+TEST_F(PetscMappingTest, read_local_values_ranges) {
+  FakeMesh localmesh{3, 3, 3};
+  auto* source = new RecordingSource;
+  localmesh.setGridDataSource(source);
+  source->reals["w"] = {0, 1, 2, 3, 4, 5, 6, 7};
+
+  // Values next to each other are read together; indices outside the array give 0
+  const auto values = bout::petsc::readLocalValues(&localmesh, "w", {3, 4, 5, 1, 9, -2});
+  EXPECT_EQ(values, (std::vector<BoutReal>{3, 4, 5, 1, 0, 0}));
+  EXPECT_EQ(source->ranges, (Ranges{{"w", 3, 3}, {"w", 1, 1}}));
 }
 
 using PetscOperatorTest = FakeMeshFixture;

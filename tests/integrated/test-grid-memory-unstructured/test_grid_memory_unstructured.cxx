@@ -11,7 +11,9 @@
 #include "bout/options.hxx"
 #include "bout/petsc_operators.hxx"
 
+#if defined(__GLIBC__)
 #include <malloc.h>
+#endif
 
 #include <fstream>
 #include <iterator>
@@ -52,12 +54,15 @@ int main(int argc, char** argv) {
       stage("k2");
       const auto dagp = FV::Div_a_Grad_perp_FCI::create(mesh, 1.0);
       stage("dagp");
+#if defined(__GLIBC__)
       // Memory that is not used any more but not returned to the system: kept by
-      // the store of Array, or free in the heap
+      // the store of Array, or free in the heap. Without glibc (malloc_trim) the
+      // stage is not written and the test is skipped
       Array<int>::cleanup();
       Array<BoutReal>::cleanup();
       malloc_trim(0);
       stage("trim");
+#endif
     }
   }
   const int rank = BoutComm::rank();
