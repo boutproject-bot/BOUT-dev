@@ -1,0 +1,36 @@
+# A single null stored as a list of cells with radial neighbours and boundary
+# cells (the grid is made by test_jacobian_pattern_shiftedmap.py)
+
+nout = 1
+timestep = 1e-3
+
+MXG = 0
+MYG = 2
+
+[mesh]
+file = "single_null_map.nc"
+
+[mesh:paralleltransform]
+type = shiftedmap
+
+[input:grid_variables]
+a_test = field3d
+g_test = field3d
+
+[solver]
+type = snes
+snes_type = newtonls
+use_coloring = true
+matrix_free_operator = true
+save_jacobian = true
+jacobian_export_kind = rhs
+
+[n]
+function = gridvar:a_test
+bndry_core = dirichlet(1.7)
+bndry_all = neumann
+
+[T]
+function = 2 + 0.3 * gridvar:g_test
+bndry_sol = dirichlet(1.2)
+bndry_all = neumann

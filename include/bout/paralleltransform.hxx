@@ -414,6 +414,12 @@ public:
     return false;
   }
 
+  /// The values of \p f in the cell \p y_offset steps along the field from
+  /// each cell (positive: forward), at the same z index, stored at the cell
+  /// itself: the cell's own values where the field line has ended. Unlike
+  /// the parallel slices these are not shifted in z
+  Field3D neighbourAlongField(const Field3D& f, int y_offset) const;
+
   /// The grid file has each cell's neighbours across the flux surfaces
   bool hasRadialNeighbours() const { return radial_gather != nullptr; }
   /// Cell (x, y) has a neighbour at x - 1 of the structured grid it came from

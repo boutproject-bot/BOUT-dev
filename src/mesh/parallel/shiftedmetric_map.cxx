@@ -310,6 +310,28 @@ Matrix<int> ShiftedMetricMap::readRadialNeighbours() {
   return boundary;
 }
 
+Field3D ShiftedMetricMap::neighbourAlongField(const Field3D& f, int y_offset) const {
+  ASSERT1(f.getDirectionY() == YDirectionType::Standard);
+  const auto columns = gather->communicate(f);
+  Field3D result{copy(f)};
+  for (const auto& slice : slices) {
+    if (slice.y_offset != y_offset) {
+      continue;
+    }
+    BOUT_FOR_SERIAL(i, mesh.getRegion2D("RGN_NOBNDRY")) {
+      const int source = slice.source(i.x(), i.y());
+      if (source < 0) {
+        continue;
+      }
+      for (int z = 0; z < mesh.LocalNz; ++z) {
+        result(i.x(), i.y(), z) = columns[IndG3D(source + z)];
+      }
+    }
+    return result;
+  }
+  throw BoutException("shiftedmap: no parallel slice with offset {:d}", y_offset);
+}
+
 void ShiftedMetricMap::radialNeighbours(const Field3D& f, Field3D& inner,
                                         Field3D& outer) const {
   ASSERT1(hasRadialNeighbours());

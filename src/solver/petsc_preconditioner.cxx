@@ -7,12 +7,14 @@
 #include "bout/assert.hxx"
 #include "bout/boutcomm.hxx"
 #include "bout/boutexception.hxx"
+#include "bout/coordinates.hxx"
 #include "bout/field3d.hxx"
 #include "bout/fv_ops.hxx"
 #include "bout/globals.hxx"
 #include "bout/mesh.hxx"
 #include "bout/options.hxx"
 #include "bout/output.hxx"
+#include "bout/paralleltransform.hxx"
 #include "bout/petsc_interface.hxx"
 #include "bout/petsc_jacobian.hxx"
 #include "bout/petsc_operators.hxx"
@@ -158,8 +160,82 @@ Mat solverCellCoupling(Mesh* mesh, const Field3D& index, int n3d, PetscInt nloca
   return coupling;
 }
 
-/// Jacobian pattern on an unstructured mesh: every variable of a cell coupled
-/// to every variable of the cells in unstructuredCoupling()
+/// The mesh stores its cells as a list with maps to their neighbours
+const ShiftedMetricMap* cellList(Mesh* mesh) {
+  return dynamic_cast<const ShiftedMetricMap*>(
+      &mesh->getCoordinates()->getParallelTransform());
+}
+
+/// The cells coupled on a mesh whose cells are stored as a list
+/// (ShiftedMetricMap), numbered as the solver numbers them: each cell with
+/// its neighbours along the magnetic field and across the flux surfaces,
+/// over \p hops steps. \p index is the solver's local number of the first
+/// variable of each cell, or negative where the solver has no unknown.
+Mat cellListCoupling(Mesh* mesh, const ShiftedMetricMap& map, const Field3D& index,
+                     int n3d, PetscInt nlocal, int hops, MPI_Comm comm) {
+  if (mesh->LocalNz != 1) {
+    throw BoutException("Jacobian colouring with the shiftedmap transform needs "
+                        "nz = 1 (found {:d}): the shifts in z couple all z points",
+                        mesh->LocalNz);
+  }
+  const PetscInt ncells = nlocal / n3d;
+  PetscInt cell_end = 0;
+  MPI_Scan(&ncells, &cell_end, 1, MPIU_INT, MPI_SUM, comm);
+  const PetscInt cell_start = cell_end - ncells;
+
+  // The solver's global number of each cell, and of its neighbours
+  Field3D cell{-1.0, mesh};
+  BOUT_FOR_SERIAL(i, mesh->getRegion3D("RGN_NOBNDRY")) {
+    if (index[i] >= 0) {
+      cell[i] =
+          static_cast<BoutReal>(cell_start + (static_cast<PetscInt>(index[i]) / n3d));
+    }
+  }
+  std::vector<Field3D> neighbours{map.neighbourAlongField(cell, 1),
+                                  map.neighbourAlongField(cell, -1)};
+  if (map.hasRadialNeighbours()) {
+    Field3D inner;
+    Field3D outer;
+    map.radialNeighbours(cell, inner, outer);
+    neighbours.push_back(inner);
+    neighbours.push_back(outer);
+  }
+
+  const bout::petsc::UniqueMat step{new Mat{nullptr}};
+  BOUT_DO_PETSC(MatCreate(comm, step.get()));
+  BOUT_DO_PETSC(MatSetSizes(*step, ncells, ncells, PETSC_DETERMINE, PETSC_DETERMINE));
+  BOUT_DO_PETSC(MatSetType(*step, MATMPIAIJ));
+  BOUT_DO_PETSC(MatMPIAIJSetPreallocation(*step, 5, nullptr, 4, nullptr));
+  BOUT_FOR_SERIAL(i, mesh->getRegion3D("RGN_NOBNDRY")) {
+    if (cell[i] < 0) {
+      continue;
+    }
+    const auto row = static_cast<PetscInt>(std::lround(cell[i]));
+    BOUT_DO_PETSC(MatSetValue(*step, row, row, 1.0, INSERT_VALUES));
+    for (const auto& neighbour : neighbours) {
+      const auto column = static_cast<PetscInt>(std::lround(neighbour[i]));
+      if (column >= 0 and column != row) {
+        BOUT_DO_PETSC(MatSetValue(*step, row, column, 1.0, INSERT_VALUES));
+      }
+    }
+  }
+  BOUT_DO_PETSC(MatAssemblyBegin(*step, MAT_FINAL_ASSEMBLY));
+  BOUT_DO_PETSC(MatAssemblyEnd(*step, MAT_FINAL_ASSEMBLY));
+
+  Mat coupling = nullptr;
+  BOUT_DO_PETSC(MatDuplicate(*step, MAT_COPY_VALUES, &coupling));
+  for (int hop = 1; hop < hops; ++hop) {
+    Mat next = nullptr;
+    BOUT_DO_PETSC(MatMatMult(coupling, *step, MAT_INITIAL_MATRIX, PETSC_DEFAULT, &next));
+    BOUT_DO_PETSC(MatDestroy(&coupling));
+    coupling = next;
+  }
+  return coupling;
+}
+
+/// Jacobian pattern on an unstructured mesh, or on a mesh whose cells are
+/// stored as a list: every variable of a cell coupled to every variable of
+/// the cells in unstructuredCoupling(), or in cellListCoupling()
 PetscErrorCode createUnstructuredPattern(Mat& jacobian, Mesh* mesh, const Field3D& index,
                                          Options& options, PetscInt nlocal, int n2d,
                                          int n3d, MPI_Comm comm) {
@@ -175,16 +251,22 @@ PetscErrorCode createUnstructuredPattern(Mat& jacobian, Mesh* mesh, const Field3
   const int parallel_hops =
       options["stencil:parallel_hops"]
           .doc("Unstructured meshes: steps along the magnetic field over which the "
-               "Jacobian pattern couples cells")
+               "Jacobian pattern couples cells. Lists of cells (shiftedmap): steps "
+               "to neighbours along the field or across the flux surfaces")
           .withDefault<int>(2);
   if (parallel_hops < 1) {
     throw BoutException("solver:stencil:parallel_hops must be at least 1, not {:d}",
                         parallel_hops);
   }
 
-  output_progress.write("Setting Jacobian pattern from the unstructured operators\n");
   const bout::petsc::UniqueMat coupling{new Mat{nullptr}};
-  *coupling = solverCellCoupling(mesh, index, n3d, nlocal, parallel_hops, comm);
+  if (const auto* map = cellList(mesh)) {
+    output_progress.write("Setting Jacobian pattern from the maps of the cell list\n");
+    *coupling = cellListCoupling(mesh, *map, index, n3d, nlocal, parallel_hops, comm);
+  } else {
+    output_progress.write("Setting Jacobian pattern from the unstructured operators\n");
+    *coupling = solverCellCoupling(mesh, index, n3d, nlocal, parallel_hops, comm);
+  }
 
   PetscInt row_start = 0;
   PetscInt row_end = 0;
@@ -274,10 +356,11 @@ PetscErrorCode PetscPreconditioner::createJacobianPattern(Field3D& index,
   // Use global mesh for now
   Mesh* mesh = bout::globals::mesh;
 
-  if (mesh->isUnstructured()) {
+  if (mesh->isUnstructured() or cellList(mesh) != nullptr) {
     // The stencils below are in (x, y, z) index space. On unstructured meshes
     // the nodes along x are Morton-ordered triangle-mesh nodes, so use the
-    // cells that the stored operators couple instead
+    // cells that the stored operators couple instead; on a list of cells
+    // (ShiftedMetricMap) the cells that its maps couple
     return createUnstructuredPattern(Jfd, mesh, index, options, nlocal, n2d, n3d, comm);
   }
 
