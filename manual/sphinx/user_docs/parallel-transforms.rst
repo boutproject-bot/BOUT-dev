@@ -247,6 +247,27 @@ they set a guard cell. They are not evolved by the time solver, have no
 neighbours along the field and are not targets.
 ``zoidberg.shiftedmap.recast(..., radial=True)`` writes all of this.
 
+Cells need not come from a structured grid. A mesh of flux-tube cells of
+any shape in the poloidal plane, for example one that follows the wall,
+has no metric tensor to take the flux across the field from. Its grid file
+gives a coefficient for each face instead (in the unit of length of the
+grid file, per radian):
+
+- ``xmap_inner_coef``, ``xmap_outer_coef``: towards the radial neighbours;
+- ``xmap_forward_coef``, ``xmap_backward_coef``: towards the neighbours
+  along the field, whose faces are in general not normal to the flux
+  surfaces and so also carry a flux across the field;
+- ``xmap_forward_radial_coef``, ``xmap_backward_radial_coef``: the part of
+  the latter two that belongs to the gradient across the flux surfaces.
+
+With these ``FV::Div_a_Grad_perp`` is the sum over a cell's four faces of
+``a * coef * (f_neighbour - f)`` divided by ``J dx dy``, the volume of the
+cell per radian, with the neighbours at the same z: the operator for
+fields that do not vary in z. A cell of the list that only fills the
+array is marked 4 in ``xmap_boundary``.
+``zoidberg.shiftedmap.recast_faces`` writes such a grid, and the
+``shiftedmap`` Laplacian inversion (:ref:`sec-laplacian`) solves on it.
+
 As with the FCI method, fields cannot be transformed to a field-aligned
 grid, and with 3D metrics the metric at the neighbours is read from the
 grid file (``forward_g_22`` etc., and ``forward_g_22_2`` etc. for the

@@ -376,7 +376,11 @@ class GlobalField3DAccess;
  *    boundary region of that name, so that the usual boundary conditions
  *    set it like a guard cell. Boundary cells are not evolved
  *    (RGN_WALL_NODES), have no neighbours along the field and are not
- *    targets.
+ *    targets. 4 marks a padding cell, which only completes the last column.
+ *  - optionally xmap_inner_coef, xmap_outer_coef, xmap_forward_coef and
+ *    xmap_backward_coef: for cells that are not described by a metric
+ *    tensor, the radial transmissibility (per radian) of the face towards
+ *    each radial neighbour and towards each neighbour along the field.
  */
 class ShiftedMetricMap : public ParallelTransform {
 public:

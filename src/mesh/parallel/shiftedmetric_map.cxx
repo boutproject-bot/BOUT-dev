@@ -266,10 +266,20 @@ Matrix<int> ShiftedMetricMap::readRadialNeighbours() {
     }
     const int x = i.x();
     const int y = i.y();
-    if (k < 1 or k > 3) {
+    if (k < 1 or k > 4) {
       throw BoutException("shiftedmap: xmap_boundary = {:d} in cell ({:d}, {:d}); "
-                          "expected 0, 1 (core), 2 (pf) or 3 (sol)",
+                          "expected 0, 1 (core), 2 (pf), 3 (sol) or 4 (padding)",
                           k, x, y);
+    }
+    if (k == 4) {
+      // Padding that completes the last column: not evolved, bounds nothing
+      walls_2d.emplace_back((x * mesh.LocalNy) + y, mesh.LocalNy, 1);
+      boundary(x, y) = 1;
+      for (int z = mesh.zstart; z <= mesh.zend; ++z) {
+        walls.emplace_back((((x * mesh.LocalNy) + y) * mesh.LocalNz) + z, mesh.LocalNy,
+                           mesh.LocalNz);
+      }
+      continue;
     }
     // The cell it bounds is its only radial neighbour and must be the cell
     // below it, where the boundary conditions look for it

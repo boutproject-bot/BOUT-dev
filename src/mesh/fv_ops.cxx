@@ -827,21 +827,37 @@ bool Div_a_Grad_perp_FCI_shiftedmap::available(Mesh* mesh) {
   return radialMap(mesh) != nullptr;
 }
 
-std::shared_ptr<Div_a_Grad_perp_FCI> Div_a_Grad_perp_FCI_shiftedmap::create(Mesh* mesh) {
+std::shared_ptr<Div_a_Grad_perp_FCI>
+Div_a_Grad_perp_FCI_shiftedmap::create(Mesh* mesh, BoutReal rho_s0) {
   if (auto search = op_cache.find(mesh); search != op_cache.end()) {
     if (std::shared_ptr<Div_a_Grad_perp_FCI> spt = search->second.lock()) {
       return spt;
     }
   }
-  auto dagp = std::make_shared<Div_a_Grad_perp_FCI_shiftedmap>(mesh);
+  auto dagp = std::make_shared<Div_a_Grad_perp_FCI_shiftedmap>(mesh, rho_s0);
   op_cache[mesh] = dagp;
   return dagp;
 }
 
-Div_a_Grad_perp_FCI_shiftedmap::Div_a_Grad_perp_FCI_shiftedmap(Mesh* mesh) : mesh(mesh) {
+Div_a_Grad_perp_FCI_shiftedmap::Div_a_Grad_perp_FCI_shiftedmap(Mesh* mesh,
+                                                               BoutReal rho_s0)
+    : mesh(mesh) {
   const auto* map = radialMap(mesh);
   ASSERT0(map != nullptr);
   const Coordinates* coord = mesh->getCoordinates();
+  if (mesh->sourceHasVar("xmap_inner_coef")) {
+    // Cells of any shape: a transmissibility for each face [m per radian]
+    for (const auto* side : {"inner", "outer", "forward", "backward"}) {
+      Field2D coef{mesh};
+      const std::string name = fmt::format("xmap_{}_coef", side);
+      if (mesh->get(coef, name, 0.0, false) != 0) {
+        throw BoutException("shiftedmap: the grid file has xmap_inner_coef but not {}",
+                            name);
+      }
+      face_coefs.emplace_back(Field3D{coef} / rho_s0);
+    }
+    return;
+  }
   Field3D unused;
   map->radialNeighbours(Field3D{coord->J() * coord->g11()}, Jg11_inner, Jg11_outer);
   map->radialNeighbours(Field3D{coord->dx()}, dx_inner, dx_outer);
@@ -875,6 +891,9 @@ Field3D Div_a_Grad_perp_FCI_shiftedmap::operator()(const Field3D& a, const Field
 Field3D Div_a_Grad_perp_FCI_shiftedmap::apply(const Field3D& a_in, const Field3D& f_in,
                                               Field3D* flow_xlow, bool upwinding) const {
   ASSERT1_FIELDS_COMPATIBLE(a_in, f_in);
+  if (not face_coefs.empty()) {
+    return applyFaces(a_in, f_in, flow_xlow, upwinding);
+  }
   const auto* map = radialMap(mesh);
   Coordinates* coord = f_in.getCoordinates();
 
@@ -922,6 +941,47 @@ Field3D Div_a_Grad_perp_FCI_shiftedmap::apply(const Field3D& a_in, const Field3D
         (*flow_xlow)[i] = -1.0 * fin * dydz_inner[i];
       }
     }
+  }
+  return result;
+}
+
+Field3D Div_a_Grad_perp_FCI_shiftedmap::applyFaces(const Field3D& a, const Field3D& f,
+                                                   Field3D* flow_xlow,
+                                                   bool upwinding) const {
+  const auto* map = radialMap(mesh);
+  const Coordinates* coord = f.getCoordinates();
+
+  // The values in the four neighbours, at the same z
+  std::vector<Field3D> a_side(4);
+  std::vector<Field3D> f_side(4);
+  map->radialNeighbours(a, a_side[0], a_side[1]);
+  map->radialNeighbours(f, f_side[0], f_side[1]);
+  a_side[2] = map->neighbourAlongField(a, 1);
+  a_side[3] = map->neighbourAlongField(a, -1);
+  f_side[2] = map->neighbourAlongField(f, 1);
+  f_side[3] = map->neighbourAlongField(f, -1);
+
+  Field3D result{zeroFrom(f)};
+  const auto& J = coord->J();
+  const auto& dx = coord->dx();
+  const auto& dy = coord->dy();
+  const auto& dz = coord->dz();
+  BOUT_FOR(i, f.getRegion("RGN_NOBNDRY")) {
+    BoutReal flow = 0.0;
+    for (std::size_t side = 0; side < 4; ++side) {
+      // Into the cell. With upwinding a is taken from the side with the
+      // larger f, where the diffusive flux comes from
+      const BoutReal gradient = face_coefs[side][i] * (f_side[side][i] - f[i]);
+      const BoutReal into = upwinding
+                                ? gradient * ((gradient > 0) ? a_side[side][i] : a[i])
+                                : 0.5 * (a[i] + a_side[side][i]) * gradient;
+      flow += into;
+      if (side == 0 and flow_xlow != nullptr) {
+        (*flow_xlow)[i] = into * dz[i];
+      }
+    }
+    // The volume per radian
+    result[i] = flow / (J[i] * dx[i] * dy[i]);
   }
   return result;
 }

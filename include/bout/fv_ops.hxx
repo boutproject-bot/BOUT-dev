@@ -342,16 +342,23 @@ private:
 /// each cell's inner face in x (as on field-aligned meshes, per dy dz of the
 /// inner cell); flow_zlow is zero. Upwinding applies to the X flux only: a
 /// is taken from the side with the larger f.
+///
+/// Cells of any shape: if the grid file has a coefficient for the flux
+/// across the field through each face (xmap_inner_coef, xmap_outer_coef, xmap_forward_coef,
+/// xmap_backward_coef; lengths per radian), the operator is the sum over the
+/// faces of a coef (f_neighbour - f) divided by the cell volume per radian,
+/// J dx dy, instead. The neighbours along the field are taken at the same z:
+/// the faces lie in the poloidal plane.
 class Div_a_Grad_perp_FCI_shiftedmap : public Div_a_Grad_perp_FCI {
 public:
   Field3D operator()(const Field3D& a, const Field3D& f, Field3D& flow_xlow,
                      Field3D& flow_zlow, bool upwinding) const override;
   Field3D operator()(const Field3D& a, const Field3D& f, bool upwinding) const override;
-  Div_a_Grad_perp_FCI_shiftedmap(Mesh* mesh);
+  Div_a_Grad_perp_FCI_shiftedmap(Mesh* mesh, BoutReal rho_s0);
 
   /// The mesh has the shiftedmap transform with radial neighbours
   static bool available(Mesh* mesh);
-  static std::shared_ptr<Div_a_Grad_perp_FCI> create(Mesh* mesh);
+  static std::shared_ptr<Div_a_Grad_perp_FCI> create(Mesh* mesh, BoutReal rho_s0);
 
 private:
   Field3D apply(const Field3D& a, const Field3D& f, Field3D* flow_xlow,
@@ -361,6 +368,11 @@ private:
   Field3D Jg11_inner, Jg11_outer, dx_inner, dx_outer, dydz_inner;
   /// Metric components with their parallel slices
   Field3D g23, g_23, J, dy, dz, Bxy;
+  /// Transmissibility of each face over the length unit, if the grid has
+  /// them: towards the inner, outer, forward and backward neighbour
+  std::vector<Field3D> face_coefs;
+  Field3D applyFaces(const Field3D& a, const Field3D& f, Field3D* flow_xlow,
+                     bool upwinding) const;
   static std::map<Mesh*, std::weak_ptr<Div_a_Grad_perp_FCI>> op_cache;
 };
 
@@ -370,8 +382,9 @@ inline std::shared_ptr<Div_a_Grad_perp_FCI> Div_a_Grad_perp_FCI::create(Mesh* me
     return Div_a_Grad_perp_FCI_unstructured::create(mesh, rho_s0);
   }
   if (Div_a_Grad_perp_FCI_shiftedmap::available(mesh)) {
-    // The metric of the cells is in the units of the fields already
-    return Div_a_Grad_perp_FCI_shiftedmap::create(mesh);
+    // The metric of the cells is in the units of the fields already; face
+    // coefficients from the grid file are lengths
+    return Div_a_Grad_perp_FCI_shiftedmap::create(mesh, rho_s0);
   }
   return Div_a_Grad_perp_FCI_structured::create(mesh, rho_s0);
 }

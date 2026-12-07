@@ -14,9 +14,11 @@
 #include "bout/boutcomm.hxx"
 #include "bout/coordinates.hxx"
 #include "bout/difops.hxx"
+#include "bout/field2d.hxx"
 #include "bout/field3d.hxx"
 #include "bout/fv_ops.hxx"
 #include "bout/globals.hxx"
+#include "bout/invert_laplace.hxx"
 #include "bout/mesh.hxx"
 #include "bout/options.hxx"
 #include "bout/options_io.hxx"
@@ -149,6 +151,28 @@ int main(int argc, char** argv) {
               ? static_cast<int>(mesh->getRegion3D("RGN_WALL_NODES").size())
               : 0;
       dump["not_evolved"] = globalSum(not_evolved);
+    }
+
+    // Inversion of the perpendicular Laplacian on a list of cells with a
+    // coefficient for each face: D / C Div(C Grad_perp x) + A x = b
+    if (mesh->sourceHasVar("lap_b")) {
+      Field3D b{mesh};
+      Field3D x0{mesh};
+      Field2D coef_a{mesh};
+      Field2D coef_c{mesh};
+      Field2D coef_d{mesh};
+      mesh->get(b, "lap_b", 0.0, false);
+      mesh->get(x0, "lap_x0", 0.0, false);
+      mesh->get(coef_a, "lap_a", 0.0, false);
+      mesh->get(coef_c, "lap_c", 1.0, false);
+      mesh->get(coef_d, "lap_d", 1.0, false);
+      auto laplace = Laplacian::create(&Options::root()["laplace_test"]);
+      laplace->setCoefA(coef_a);
+      laplace->setCoefC(coef_c);
+      laplace->setCoefD(coef_d);
+      dump["laplace"] = laplace->solve(b, x0);
+      // A second solve uses the stored factors
+      dump["laplace_again"] = laplace->solve(2.0 * b, x0);
     }
 
     bout::writeDefaultOutputFile(dump);

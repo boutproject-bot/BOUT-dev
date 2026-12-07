@@ -806,3 +806,300 @@ def test_shiftedmap_radial():
                 if mapped[var] != targets:
                     failures.append(f"{name}: {var} = {mapped[var]}, not {targets}")
     assert not failures, failures
+
+
+# Cells given by a list of faces (zoidberg.shiftedmap.recast_faces): F_NR
+# flux tubes of F_NP cells between two targets, tube 0 at the core boundary.
+# Every face has its own coefficient for the flow across the field, also
+# the faces along the field, which are not normal to the flux surfaces.
+F_NR, F_NP = 3, 5
+G_CORE = 0.7  # [g] bndry_core in data/BOUT.inp
+
+
+def write_faces(name):
+    """A flat-cell grid file (variables us_*). Returns its variables."""
+    rng = np.random.default_rng(5)
+    ncells = F_NR * F_NP
+    cells = rng.permutation(ncells).reshape(F_NR, F_NP)
+    faces = []  # L, R, kind, flux, kpar, tiso
+    ghosts = []
+
+    def ghost(kind):
+        ghosts.append(kind)
+        return ncells + len(ghosts) - 1
+
+    for r in range(F_NR):
+        for p in range(F_NP):
+            c = cells[r, p]
+            flux = 0.3 + 0.1 * r
+            if p + 1 < F_NP:
+                faces.append((c, cells[r, p + 1], 0, flux, 2.0 + r + p, 0.4 + 0.1 * p))
+            else:
+                faces.append((c, ghost(2), 2, flux, 0.0, 0.0))
+            if p == 0:
+                faces.append((c, ghost(2), 2, -flux, 0.0, 0.0))
+            if r + 1 < F_NR:
+                faces.append((cells[r + 1, p], c, 0, 0.0, 0.0, 1.0 + 0.2 * r + 0.3 * p))
+            if r == 0:
+                faces.append((c, ghost(1), 1, 0.0, 0.0, 0.9 + 0.1 * p))
+    nall = ncells + len(ghosts)
+    radial = np.zeros(nall, int)
+    radial[cells.ravel()] = np.repeat(np.arange(F_NR), F_NP)
+    v = {
+        "us_kind": np.concatenate([np.zeros(ncells, int), ghosts]),
+        "us_vol": np.concatenate([0.5 + rng.random(ncells), np.zeros(len(ghosts))]),
+        "us_B": 1.5 + rng.random(nall),
+        "us_Bt": 1.2 + 0.2 * rng.random(nall),
+        "us_R": 0.8 + 0.3 * rng.random(nall),
+        "us_Z": rng.random(nall),
+        "us_psi": 0.1 * radial + 0.01 * rng.random(nall),
+    }
+    for k, var in enumerate(("L", "R", "kind", "flux", "kpar", "tiso")):
+        v[f"us_face_{var}"] = np.array([f[k] for f in faces])
+    v["us_face_tperp"] = 0.5 * v["us_face_tiso"]
+    v["us_face_B"] = 1.5 + rng.random(len(faces))
+    with Dataset(name, "w") as d:
+        d.createDimension("us_cell", nall)
+        d.createDimension("us_face", len(faces))
+        for var, value in v.items():
+            dim = "us_face" if var.startswith("us_face") else "us_cell"
+            kind = "i4" if value.dtype.kind == "i" else "f8"
+            d.createVariable(var, kind, (dim,))[...] = value
+    return v
+
+
+def diffusion_through_faces(v, a, g, upwind):
+    """Sum over the faces of T * a_face * (g_R - g_L) per volume, for fields
+    [cell, z] whose ghost cells hold the value on their face"""
+    result = np.zeros(a.shape)
+    for left, right, coef in zip(v["us_face_L"], v["us_face_R"], v["us_face_tiso"]):
+        gradient = coef * (g[right] - g[left])  # into L
+        if upwind:
+            flow = gradient * np.where(gradient > 0, a[right], a[left])
+        else:
+            flow = 0.5 * (a[left] + a[right]) * gradient
+        result[left] += flow
+        result[right] -= flow
+    real = v["us_kind"] == 0
+    result[real] /= v["us_vol"][real, None]
+    return result
+
+
+def test_shiftedmap_faces():
+    """Diffusion across the field on cells given by a list of faces: the
+    operator equals the sum over the faces of the source mesh"""
+    shiftedmap = pytest.importorskip("zoidberg.shiftedmap")
+    if not hasattr(shiftedmap, "recast_faces"):
+        pytest.skip("zoidberg.shiftedmap has no recast_faces")
+    build_and_log("ShiftedMetricMap")
+    v = write_faces("faces.nc")
+    out = shiftedmap.recast_faces("faces.nc", "faces_map.nc")
+    source, boundary = out["cells"], out["boundary"]
+    ncolumns = len(source) // 2
+    # 15 cells and 5 boundary cells at the core
+    assert len(source) == F_NR * F_NP + F_NP and list(boundary).count(1) == F_NP
+
+    rng = np.random.default_rng(9)
+    nall = len(v["us_kind"])
+    g = 0.5 + 0.3 * rng.random((nall, 1)) + 0.2 * np.sin(Z + 6 * rng.random((nall, 1)))
+    a = (
+        1.0
+        + 0.5 * rng.random((nall, 1))
+        + 0.3 * np.cos(2 * Z + 6 * rng.random((nall, 1)))
+    )
+    # Ghost cells: g on the core boundary, no gradient in a
+    for left, right, kind in zip(v["us_face_L"], v["us_face_R"], v["us_face_kind"]):
+        if kind != 0:
+            a[right] = a[left]
+            g[right] = G_CORE if kind == 1 else g[left]
+    with Dataset("faces_map.nc", "a") as d:
+        d.createDimension("z", NZ)
+        d.createVariable("nz", "i4")[...] = NZ
+        stored = np.where(source < 0, 0, source)
+        for var, value in (("g_test", g), ("a_test", a), ("f_test", g)):
+            d.createVariable(var, "f8", ("x", "y", "z"))[...] = value[stored].reshape(
+                ncolumns, 2, NZ
+            )
+
+    domain = boundary == 0
+    failures = []
+    for upwind, var in ((False, "dagp"), (True, "dagp_upwind")):
+        expected = diffusion_through_faces(v, a, g, upwind)[source[domain]]
+        size = np.max(np.abs(expected))
+        other = diffusion_through_faces(v, a, g, not upwind)[source[domain]]
+        assert np.max(np.abs(expected - other)) > 0.01 * size
+        for nproc in (1, 2):
+            result = run_radial(
+                f"faces_np{nproc}",
+                nproc,
+                f"MXG=0 MYG=2 NXPE={nproc} mesh:file=faces_map.nc "
+                "mesh:paralleltransform:type=shiftedmap",
+            )
+            error = (
+                np.max(np.abs(result[var].reshape(-1, NZ)[domain] - expected)) / size
+            )
+            print(f"faces, {nproc} rank(s): {var} differs by {error:.2e}")
+            if error > TOLERANCE:
+                failures.append(f"faces, {nproc} rank(s): {var} differs by {error:.2e}")
+            # The boundary cells are not evolved
+            if result["not_evolved"] != F_NP * NZ:
+                failures.append(f"{nproc} rank(s): {result['not_evolved']} not evolved")
+            # The flow into each cell at the core boundary through its face
+            core = np.where(boundary == 1)[0] - 1
+            flow = np.zeros((len(source), NZ))
+            for left, right, kind, coef in zip(
+                v["us_face_L"], v["us_face_R"], v["us_face_kind"], v["us_face_tiso"]
+            ):
+                if kind == 1:
+                    u = int(np.where(domain & (source == left))[0][0])
+                    flow[u] = a[left] * coef * (g[right] - g[left]) * (2 * np.pi / NZ)
+            if var == "dagp":
+                error = np.max(
+                    np.abs(result["flow"].reshape(-1, NZ) - flow)[core]
+                ) / np.max(np.abs(flow))
+                print(
+                    f"faces, {nproc} rank(s): flow through the core faces differs by {error:.2e}"
+                )
+                if error > TOLERANCE:
+                    failures.append(
+                        f"faces, {nproc} rank(s): core flow differs by {error:.2e}"
+                    )
+    assert not failures, failures
+
+
+def stored_neighbours(flat, ncolumns):
+    """For each side: the stored number of each cell's neighbour and whether
+    it has one, the coefficients for fields without and with variation in z,
+    and the toroidal angle to the neighbour"""
+    sides = []
+    for kind, name in (
+        ("xmap", "inner"),
+        ("xmap", "outer"),
+        ("pmap", "forward"),
+        ("pmap", "backward"),
+    ):
+        x = flat[f"{kind}_{name}_x"]
+        has = (x >= 0) & (x < ncolumns)
+        nb = np.where(has, 2 * x + flat[f"{kind}_{name}_y"], 0).astype(int)
+        whole = flat[f"xmap_{name}_coef"]
+        radial = whole if kind == "xmap" else flat[f"xmap_{name}_radial_coef"]
+        angle = flat[f"pmap_{name}_dzeta"] if kind == "pmap" else np.zeros(len(x))
+        sides.append((nb, has, whole, radial, angle))
+    return sides
+
+
+def perpendicular_laplacian(flat, ncolumns, x, a, c, d):
+    """D / C Div(C Grad_perp x) + A x on the list, for x[cell, z] that holds
+    the values of the boundary cells too. Written with numpy's transforms."""
+    k = np.arange(NZ // 2 + 1)  # the z length is 2 pi
+    x_dc = np.mean(x, axis=1, keepdims=True) * np.ones((1, NZ))
+    x_ac = x - x_dc
+    boundary = flat["xmap_boundary"]
+    # Within the flux surface: the z direction
+    result = a[:, None] * x + (d * flat["g33"])[:, None] * np.fft.irfft(
+        -(k**2) * np.fft.rfft(x_ac, axis=1), NZ, axis=1
+    )
+    for nb, has, whole, radial, angle in stored_neighbours(flat, ncolumns):
+        c_face = np.where(boundary[nb] == 0, 0.5 * (c + c[nb]), c)
+        # The neighbour along the field at the toroidal angle the field reaches
+        there = np.fft.irfft(
+            np.fft.rfft(x_ac[nb], axis=1) * np.exp(1j * k * angle[:, None]), NZ, axis=1
+        )
+        flow = whole[:, None] * (x_dc[nb] - x_dc) + radial[:, None] * (there - x_ac)
+        result += np.where(has, d * c_face / (c * flat["J"]), 0.0)[:, None] * flow
+    return result
+
+
+INVERT_DC_GRAD, INVERT_AC_GRAD, INVERT_SET = 1, 2, 16
+
+
+def test_shiftedmap_laplace():
+    """The inversion of the perpendicular Laplacian on a list of cells
+    returns the field whose Laplacian it was given"""
+    shiftedmap = pytest.importorskip("zoidberg.shiftedmap")
+    if not hasattr(shiftedmap, "recast_faces"):
+        pytest.skip("zoidberg.shiftedmap has no recast_faces")
+    build_and_log("ShiftedMetricMap")
+    write_faces("faces_lap.nc")
+    out = shiftedmap.recast_faces("faces_lap.nc", "faces_lap_map.nc")
+    boundary = out["boundary"]
+    ncells = len(boundary)
+    ncolumns = ncells // 2
+    domain = boundary == 0
+    with Dataset("faces_lap_map.nc") as d:
+        flat = {
+            var: np.asarray(d[var][...]).reshape(ncells)
+            for var in d.variables
+            if d[var].ndim == 2
+        }
+    if "xmap_forward_radial_coef" not in flat:
+        pytest.skip("zoidberg.shiftedmap.recast_faces has no radial coefficients")
+    assert np.any(flat["xmap_forward_radial_coef"] != flat["xmap_forward_coef"])
+    assert np.any(flat["pmap_forward_dzeta"] != 0.0)
+    inner_nb = stored_neighbours(flat, ncolumns)[0][0]
+    bounded = np.where(boundary == 1)[0] - 1  # the cell of each boundary cell
+    assert np.array_equal(inner_nb[bounded], bounded + 1)
+
+    rng = np.random.default_rng(13)
+    c = 0.5 + rng.random(ncells)
+    c[bounded + 1] = c[bounded]  # no gradient of C into the boundary
+    coef_d = 0.8 + 0.4 * rng.random(ncells)
+    # Modes 0 to 3 in z, different in each cell
+    x = sum(
+        rng.normal(size=(ncells, 1)) * np.cos(m * Z + 6 * rng.random((ncells, 1)))
+        for m in range(4)
+    )
+    failures = []
+    for label, flags, a in (
+        ("zero on the boundary face", 0, np.zeros(ncells)),
+        ("value kept in the boundary cell", INVERT_SET, np.zeros(ncells)),
+        ("no gradient", INVERT_DC_GRAD + INVERT_AC_GRAD, -0.5 - rng.random(ncells)),
+    ):
+        expected = x.copy()
+        if flags == 0:
+            expected[bounded + 1] = -x[bounded]
+        elif flags != INVERT_SET:
+            expected[bounded + 1] = x[bounded]
+        b = perpendicular_laplacian(flat, ncolumns, expected, a, c, coef_d)
+        # Each part of the operator matters far more than the tolerance
+        for part in ("g33", "pmap_forward_dzeta", "xmap_outer_coef"):
+            other = perpendicular_laplacian(
+                flat | {part: 0.5 * flat[part]}, ncolumns, expected, a, c, coef_d
+            )
+            assert np.max(np.abs(other - b)[domain]) > 1e-4 * np.max(np.abs(b[domain]))
+        x0 = np.where(domain[:, None], 0.0, expected)  # only boundary values
+        name = f"faces_lap_{flags}.nc"
+        shutil.copy("faces_lap_map.nc", name)
+        with Dataset(name, "a") as d:
+            d.createDimension("z", NZ)
+            d.createVariable("nz", "i4")[...] = NZ
+            for var, value in (("lap_b", b), ("lap_x0", x0), ("f_test", x)):
+                d.createVariable(var, "f8", ("x", "y", "z"))[...] = value.reshape(
+                    ncolumns, 2, NZ
+                )
+            for var, value in (("lap_a", a), ("lap_c", c), ("lap_d", coef_d)):
+                d.createVariable(var, "f8", ("x", "y"))[...] = value.reshape(
+                    ncolumns, 2
+                )
+        for nproc in (1, 2):
+            path = pathlib.Path(f"faces_lap_{flags}_np{nproc}")
+            path.mkdir(exist_ok=True)
+            shutil.copy("data/BOUT.inp", path)
+            status, output = launch_safe(
+                f"./test_shiftedmap -d {path} MXG=0 MYG=2 NXPE={nproc} mesh:file={name} "
+                "mesh:paralleltransform:type=shiftedmap laplace_test:type=shiftedmap "
+                f"laplace_test:inner_boundary_flags={flags}",
+                nproc=nproc,
+                pipe=True,
+            )
+            path.joinpath("run.log").write_text(output)
+            assert status == 0, output
+            for var, factor in (("laplace", 1.0), ("laplace_again", 2.0)):
+                if var == "laplace_again" and flags == INVERT_SET:
+                    continue  # the boundary values are not doubled
+                result = collect(var, path=str(path), info=False).reshape(ncells, NZ)
+                error = np.max(np.abs(result - factor * expected)) / np.max(np.abs(x))
+                print(f"{label}, {nproc} rank(s): {var} differs by {error:.2e}")
+                if error > 1e-10:
+                    failures.append(f"{label}, {nproc} rank(s): {var}: {error:.2e}")
+    assert not failures, failures

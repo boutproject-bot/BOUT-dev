@@ -41,6 +41,10 @@ implementations are listed in table :numref:`tab-laplacetypes`.
    | petsc3damg             | Serial/parallel. Solves full 3D operator (with               | PETSc (section :ref:`sec-PETSc-install`) |
    |                        | y-derivatives) with algebraic multigrid.                     |                                          |
    +------------------------+--------------------------------------------------------------+------------------------------------------+
+   | shiftedmap             | Serial/parallel. For lists of cells with a coefficient for   | PETSc (section :ref:`sec-PETSc-install`) |
+   |                        | each face (``shiftedmap`` parallel transform): one sparse    |                                          |
+   |                        | solve for each Fourier mode in z, on one processor.          |                                          |
+   +------------------------+--------------------------------------------------------------+------------------------------------------+
    | `naulin                | Serial/parallel. Iterative treatment of non-Boussinesq terms |                                          |
    | <sec-naulin_>`__       |                                                              |                                          |
    +------------------------+--------------------------------------------------------------+------------------------------------------+
