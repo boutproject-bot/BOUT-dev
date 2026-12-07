@@ -10,6 +10,7 @@
 #include "test_extras.hxx"
 #include "test_tmpfiles.hxx"
 #include "bout/field3d.hxx"
+#include "bout/griddata.hxx"
 #include "bout/mesh.hxx"
 #include "bout/options_io.hxx"
 
@@ -543,6 +544,33 @@ TEST_F(OptionsNetCDFTest, WriteLazyRead) {
   EXPECT_EQ(toVector(data["array"].as<Array<int>>()), toVector(testArrayInt()));
   EXPECT_EQ(toVector(data["array_real"].as<Array<BoutReal>>()),
             toVector(testArrayReal()));
+}
+
+TEST_F(OptionsNetCDFTest, GridFileRange) {
+  {
+    Options options{{"array", testArrayInt()}, {"array_real", testArrayReal()}};
+    OptionsIO::create(filename)->write(options);
+  }
+
+  FakeMesh localmesh{3, 3, 3};
+  localmesh.setGridDataSource(new GridFile{filename});
+
+  EXPECT_EQ(localmesh.sourceVarShape("array"), std::vector<int>{6});
+  EXPECT_EQ(localmesh.sourceVarShape("array_real"), std::vector<int>{6});
+  EXPECT_TRUE(localmesh.sourceVarShape("missing").empty());
+
+  std::vector<int> ints;
+  EXPECT_EQ(localmesh.get(ints, "array", 2, 3), 0);
+  EXPECT_EQ(ints, (std::vector<int>{1, 5}));
+
+  // The output vector is resized
+  std::vector<BoutReal> reals;
+  EXPECT_EQ(localmesh.get(reals, "array_real", 2, 1), 0);
+  EXPECT_EQ(reals, (std::vector<BoutReal>{-1.0, 7.25}));
+
+  EXPECT_NE(localmesh.get(ints, "missing", 1, 0), 0);
+  EXPECT_THROW(localmesh.get(ints, "array", 3, 4), BoutException);
+  EXPECT_THROW(localmesh.get(reals, "array_real", 7, 0), BoutException);
 }
 
 #endif // BOUT_HAS_NETCDF

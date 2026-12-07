@@ -53,6 +53,12 @@ public:
   /// Test if source can supply a variable
   virtual bool hasVar(const std::string& name) const = 0;
 
+  /// Shape of a variable, without reading it. Empty if the variable is
+  /// not found or the shape is not known
+  virtual std::vector<int> getShape([[maybe_unused]] const std::string& name) const {
+    return {};
+  }
+
   /// Get a string
   virtual bool get(Mesh* m, std::string& sval, const std::string& name,
                    const std::string& def = "") = 0;
@@ -112,6 +118,8 @@ public:
 
   bool hasVar(const std::string& name) const override;
 
+  std::vector<int> getShape(const std::string& name) const override;
+
   /// Get a string
   bool get(Mesh* m, std::string& sval, const std::string& name,
            const std::string& def = "") override;
@@ -147,6 +155,9 @@ private:
   std::string filename;
   int grid_yguards{0};
   int ny_inner{0};
+
+  /// Throw if [offset, offset + len) is not inside the 1D array \p name
+  void checkRange(const std::string& name, int len, int offset) const;
 
   bool readgrid_3dvar_fft(Mesh* m, const std::string& name, int yread, int ydest,
                           int ysize, int xread, int xdest, int xsize, Field3D& var);

@@ -178,6 +178,13 @@ public:
   int get(Array<int>& var, const std::string& name);
   int get(Array<BoutReal>& var, const std::string& name);
 
+  /// Get \p len values of a 1D array from the input source, starting at
+  /// index \p offset. Grid files read only these values
+  ///
+  /// @returns zero if successful, non-zero on failure
+  int get(std::vector<int>& var, const std::string& name, int len, int offset = 0);
+  int get(std::vector<BoutReal>& var, const std::string& name, int len, int offset = 0);
+
   /// Get a Field2D from the input source
   /// including communicating guard cells
   ///
@@ -251,6 +258,10 @@ public:
 
   /// Wrapper for GridDataSource::hasVar
   bool sourceHasVar(const std::string& name);
+
+  /// Wrapper for GridDataSource::getShape: the shape of a variable in the
+  /// input source, without reading it. Empty if not found or not known
+  std::vector<int> sourceVarShape(const std::string& name);
 
   /// Is this an unstructured FCI mesh?
   ///

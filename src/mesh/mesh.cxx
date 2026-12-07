@@ -240,6 +240,21 @@ int Mesh::get(Array<BoutReal>& var, const std::string& name) {
   return source->get(var, name) ? 0 : 1;
 }
 
+int Mesh::get(std::vector<int>& var, const std::string& name, int len, int offset) {
+  if (source == nullptr) {
+    return 1;
+  }
+  return source->get(this, var, name, len, offset) ? 0 : 1;
+}
+
+int Mesh::get(std::vector<BoutReal>& var, const std::string& name, int len,
+              int offset) {
+  if (source == nullptr) {
+    return 1;
+  }
+  return source->get(this, var, name, len, offset) ? 0 : 1;
+}
+
 int Mesh::get(Field2D& var, const std::string& name, BoutReal def, bool communicate,
               CELL_LOC location) {
   TRACE("Loading 2D field: Mesh::get(Field2D, {:s})", name);
@@ -496,6 +511,13 @@ bool Mesh::sourceHasVar(const std::string& name) {
     return false;
   }
   return source->hasVar(name);
+}
+
+std::vector<int> Mesh::sourceVarShape(const std::string& name) {
+  if (source == nullptr) {
+    return {};
+  }
+  return source->getShape(name);
 }
 
 /// Wrapper for GridDataSource::hasXBoundaryGuards
