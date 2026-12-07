@@ -528,6 +528,8 @@ void Coordinates::readFromMesh(Options* options, const std::string& suffix) {
     checkStaggeredGet(localmesh, "Bxy", suffix);
     Bxy_ = ensuredUnaligned(Bxy_);
     fillGuards(Bxy_);
+    // The guard cells at processor boundaries and at the periodic branch cut
+    localmesh->communicate_no_slices(Bxy_);
     output_warn.write("\tMaximum difference in Bxy is {:e}\n", max(abs(Bxy_ - Bcalc)));
   }
 

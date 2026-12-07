@@ -1,0 +1,8 @@
+# Flux tubes that close on themselves, periodic in y (the grid is made by
+# test_bxy_guard_cells.py)
+
+MXG = 0
+MYG = 2
+
+[mesh]
+file = "closed.nc"
