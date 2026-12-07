@@ -10,7 +10,6 @@
 #include "bout/griddata.hxx"
 #include "bout/mesh.hxx"
 #include "bout/output.hxx"
-#include "bout/output_bout_types.hxx"
 #include "bout/petsc_operators.hxx"
 #include "bout/region.hxx"
 

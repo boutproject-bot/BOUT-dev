@@ -430,8 +430,9 @@ TEST_F(WallPlacementTest, PetscCellMapping) {
 #endif
 
 #if BOUT_HAS_PETSC
-TEST_F(WallLayoutTest, JacobianColouringThrows) {
-  // The colouring pattern is a structured index-space stencil
+TEST_F(WallLayoutTest, JacobianColouringNeedsOperators) {
+  // The colouring pattern comes from the operators stored in the grid file,
+  // which this grid does not have
   PetscPreconditioner preconditioner;
   Field3D index{0.0, mesh};
   Options options;

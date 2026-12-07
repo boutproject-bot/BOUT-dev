@@ -1491,6 +1491,10 @@ Field3D Div_a_Grad_perp_FCI_unstructured::operator()(const Field3D& a, const Fie
   return impl->apply(a, f, upwinding, &flow_xlow, &flow_zlow);
 }
 
+PetscCellOperator Div_a_Grad_perp_FCI_unstructured::coupling() const {
+  return impl->div * (impl->grad + impl->value);
+}
+
 std::vector<Field3D> Div_a_Grad_perp_FCI_unstructured::apply(
     const std::vector<Term>& terms, std::vector<Field3D>* flow_x,
     std::vector<Field3D>* flow_z, bool upwinding) const {
