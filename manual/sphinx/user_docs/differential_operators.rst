@@ -601,14 +601,19 @@ averages of a cell and its parallel slices, and the limiter is not used. With
 ``reconstruct = true`` they are calculated as on field-aligned grids: each
 cell reconstructs :math:`f` and :math:`v` at its two faces with the limiter,
 from its parallel slices, and the flux through a face is split by the fastest
-wave between the values of the cells on either side (the neighbour's face
-values are the parallel slices of the reconstructed fields). At a parallel
-boundary the flux uses the mid-point values (``fixflux``), or the
-reconstructed value of the last cell and the boundary value, as on
-field-aligned grids. ``dissipative`` then has no effect. The reconstruction is
-second order also where the parallel maps interpolate. Limiters that set the
-slope to zero at extrema, such as ``MC``, reduce it to first order there, as
-on field-aligned grids; ``Fromm`` does not limit. ``Div_par_fvv`` has the same
+wave between the values of the cells on either side. With two parallel slices
+in each direction (``MYG = 2``) the neighbour's face values are reconstructed
+from the values one and two steps along the cell's own field line. With one
+slice they are the parallel slices of the reconstructed fields. That is only
+right where the slices are the values of single cells (the ``shiftedmap``
+transform with shifts of whole z cells, or maps to single cells): where a map
+interpolates and field lines end, boundary values of neighbouring field lines
+enter the fluxes of field lines that do not end. At a parallel boundary the
+flux uses the mid-point values (``fixflux``), or the reconstructed value of
+the last cell and the boundary value, as on field-aligned grids.
+``dissipative`` then has no effect. Limiters that set the slope to zero at
+extrema, such as ``MC``, reduce the reconstruction to first order there, as on
+field-aligned grids; ``Fromm`` does not limit. ``Div_par_fvv`` has the same
 argument.
 
 

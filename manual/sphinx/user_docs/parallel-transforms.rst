@@ -218,9 +218,19 @@ holds the cell's own values. As on FCI meshes, the default Y boundary
 iterator visits only the outer regions, so targets are normally marked
 with ``nx``.
 
+With two Y guard cells (``MYG = 2``) each field also gets the slices two
+steps along the field, from the neighbours' neighbours: the map is applied
+twice and the angles are added. A field line that ends after its first
+step gets a boundary point with offset 2, as on FCI meshes, and the
+parallel boundary conditions set the second slice to the first slice of
+the cell at the target, shifted in z to where the field line reaches that
+cell. BOUT++ needs at least as many cells in Y as Y guard cells, so the
+grid must then store its cells in at least two rows.
+
 As with the FCI method, fields cannot be transformed to a field-aligned
-grid, ``MYG = 1``, and with 3D metrics the metric at the neighbours is
-read from the grid file (``forward_g_22`` etc.; these may be 2D), as are
+grid, and with 3D metrics the metric at the neighbours is read from the
+grid file (``forward_g_22`` etc., and ``forward_g_22_2`` etc. for the
+second slices; these may be 2D), as are
 the Y faces (``g_22_cell_ylow``, ``By``, ``By_cell_ylow`` etc.). The area
 of a Y face is taken from the cell on one side, so a cell and its
 neighbours along the field must have the same ``dx``, as on a

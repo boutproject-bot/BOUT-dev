@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -28,20 +29,17 @@ ShiftedMetricMap::ShiftedMetricMap(Mesh& m, BoutReal zlength_in, Options* opt)
       gather(std::make_unique<GlobalField3DAccess>(&m)) {
   ShiftedMetricMap::checkInputGrid();
 
-  if (mesh.ystart != 1) {
-    throw BoutException("paralleltransform type shiftedmap needs MYG = 1, not {}",
-                        mesh.ystart);
-  }
-
   const int nmodes = mesh.LocalNz / 2 + 1;
   // Global x indices of the cells that can be neighbours
   const int interior_begin = mesh.xstart;
   const int interior_end = mesh.GlobalNx - mesh.xstart;
   std::vector<std::shared_ptr<BoundaryRegionFCI>> targets;
+  // Offset at which each cell's field line ends, forward and backward
+  std::array<std::map<int, int>, 2> ends;
 
   const std::array<std::pair<int, std::string>, 2> directions{
       {{+1, "forward"}, {-1, "backward"}}};
-  for (const auto& [y_offset, name] : directions) {
+  for (const auto& [dir, name] : directions) {
     Field2D neighbour_x{&mesh};
     Field2D neighbour_y{&mesh};
     Field2D dzeta{&mesh};
@@ -56,48 +54,101 @@ ShiftedMetricMap::ShiftedMetricMap(Mesh& m, BoutReal zlength_in, Options* opt)
 
     // Where a field line leaves the domain, as on FCI meshes: through the
     // inner side if the neighbour index is below the interior, else the outer
-    const bool forward = y_offset > 0;
+    const bool forward = dir > 0;
     auto inner = std::make_shared<BoundaryRegionFCI>(
-        "shiftedmap_" + name, forward ? BNDRY_PAR_FWD_XIN : BNDRY_PAR_BKWD_XIN, y_offset,
+        "shiftedmap_" + name, forward ? BNDRY_PAR_FWD_XIN : BNDRY_PAR_BKWD_XIN, dir,
         &mesh);
     auto outer = std::make_shared<BoundaryRegionFCI>(
-        "shiftedmap_" + name, forward ? BNDRY_PAR_FWD_XOUT : BNDRY_PAR_BKWD_XOUT,
-        y_offset, &mesh);
+        "shiftedmap_" + name, forward ? BNDRY_PAR_FWD_XOUT : BNDRY_PAR_BKWD_XOUT, dir,
+        &mesh);
 
-    Slice slice{y_offset, Matrix<int>(mesh.LocalNx, mesh.LocalNy),
-                Tensor<dcomplex>(mesh.LocalNx, mesh.LocalNy, nmodes)};
-    BOUT_FOR_SERIAL(i, mesh.getRegion2D("RGN_NOY")) {
-      const int x = i.x();
-      const int y = i.y();
-      const auto gx = static_cast<int>(std::lround(neighbour_x[i]));
-      if (gx < interior_begin or gx >= interior_end) {
-        // No neighbour: the slice keeps the cell's own values. In the
-        // interior the field line ends on a target half a cell away, where
-        // parallel boundary conditions set the slice
-        slice.source(x, y) = -1;
-        if (x >= mesh.xstart and x <= mesh.xend) {
-          auto& target = (gx < interior_begin) ? inner : outer;
-          for (int z = 0; z < mesh.LocalNz; ++z) {
-            target->add_point(x, y, z, x, y + (0.5 * y_offset), z, 0.5, 1, y_offset);
+    // The cell that each cell's field line has reached (global x, -1 once
+    // the line has ended, and global y with guard cells) and the toroidal
+    // angle it has advanced
+    Matrix<int> reached_x(mesh.LocalNx, mesh.LocalNy);
+    Matrix<int> reached_y(mesh.LocalNx, mesh.LocalNy);
+    Matrix<BoutReal> angle(mesh.LocalNx, mesh.LocalNy);
+    angle = 0.0;
+
+    for (int step = 1; step <= mesh.ystart; ++step) {
+      // The map at the cells reached so far: the cell's own for the first
+      // step, fetched from the cell reached (on any processor) after that
+      GlobalField3DAccess lookup(&mesh);
+      std::unique_ptr<GlobalField3DAccessInstance> at_x;
+      std::unique_ptr<GlobalField3DAccessInstance> at_y;
+      std::unique_ptr<GlobalField3DAccessInstance> at_dzeta;
+      if (step > 1) {
+        BOUT_FOR_SERIAL(i, mesh.getRegion2D("RGN_NOY")) {
+          if (reached_x(i.x(), i.y()) >= 0) {
+            lookup.request(
+                lookup.xyzglobal(reached_x(i.x(), i.y()), reached_y(i.x(), i.y()), 0));
           }
         }
-        continue;
+        at_x = lookup.communicate_asPtr(Field3D{neighbour_x});
+        at_y = lookup.communicate_asPtr(Field3D{neighbour_y});
+        at_dzeta = lookup.communicate_asPtr(Field3D{dzeta});
       }
-      // Global y index with guard cells, as GlobalField3DAccess expects
-      const auto gy = static_cast<int>(std::lround(neighbour_y[i])) + mesh.ystart;
-      for (int z = 0; z < mesh.LocalNz; ++z) {
-        gather->request(gather->xyzglobal(gx, gy, z));
-      }
-      slice.source(x, y) = gather->xyzglobal(gx, gy, 0).ind;
 
-      // The slice is the neighbour's column at z + dzeta: each Fourier mode
-      // gets the phase exp(i k dzeta)
-      for (int jz = 0; jz < nmodes; ++jz) {
-        const BoutReal kwave = jz * 2.0 * PI / zlength; // wave number is 1/[rad]
-        slice.phase(x, y, jz) = dcomplex(cos(kwave * dzeta[i]), sin(kwave * dzeta[i]));
+      const int y_offset = dir * step;
+      Slice slice{y_offset, Matrix<int>(mesh.LocalNx, mesh.LocalNy),
+                  Tensor<dcomplex>(mesh.LocalNx, mesh.LocalNy, nmodes)};
+      BOUT_FOR_SERIAL(i, mesh.getRegion2D("RGN_NOY")) {
+        const int x = i.x();
+        const int y = i.y();
+        slice.source(x, y) = -1;
+        if (step > 1 and reached_x(x, y) < 0) {
+          // The field line ended before this step
+          continue;
+        }
+        BoutReal next_x = neighbour_x[i];
+        BoutReal next_y = neighbour_y[i];
+        BoutReal next_dzeta = dzeta[i];
+        if (step > 1) {
+          const auto from = lookup.xyzglobal(reached_x(x, y), reached_y(x, y), 0);
+          next_x = (*at_x)[from];
+          next_y = (*at_y)[from];
+          next_dzeta = (*at_dzeta)[from];
+        }
+        const auto gx = static_cast<int>(std::lround(next_x));
+        if (gx < interior_begin or gx >= interior_end) {
+          // No neighbour: the slices from here on keep the cell's own
+          // values. In the interior the field line ends on a target half a
+          // cell beyond the last cell it reached, where parallel boundary
+          // conditions set these slices. As on FCI meshes, the point belongs
+          // to the cell the line started from and records the number of
+          // steps to the target
+          reached_x(x, y) = -1;
+          if (x >= mesh.xstart and x <= mesh.xend) {
+            auto& target = (gx < interior_begin) ? inner : outer;
+            const auto valid = static_cast<char>(mesh.ystart - 1 + step);
+            for (int z = 0; z < mesh.LocalNz; ++z) {
+              target->add_point(x, y, z, x, y + y_offset - (0.5 * dir), z, 0.5, valid,
+                                static_cast<signed char>(y_offset));
+            }
+            ends[forward ? 0 : 1][(x * mesh.LocalNy) + y] = y_offset;
+          }
+          continue;
+        }
+        // Global y index with guard cells, as GlobalField3DAccess expects
+        const auto gy = static_cast<int>(std::lround(next_y)) + mesh.ystart;
+        reached_x(x, y) = gx;
+        reached_y(x, y) = gy;
+        angle(x, y) += next_dzeta;
+        for (int z = 0; z < mesh.LocalNz; ++z) {
+          gather->request(gather->xyzglobal(gx, gy, z));
+        }
+        slice.source(x, y) = gather->xyzglobal(gx, gy, 0).ind;
+
+        // The slice is that cell's column at z + angle: each Fourier mode
+        // gets the phase exp(i k angle)
+        for (int jz = 0; jz < nmodes; ++jz) {
+          const BoutReal kwave = jz * 2.0 * PI / zlength; // wave number is 1/[rad]
+          slice.phase(x, y, jz) =
+              dcomplex(cos(kwave * angle(x, y)), sin(kwave * angle(x, y)));
+        }
       }
+      slices.push_back(std::move(slice));
     }
-    slices.push_back(std::move(slice));
     mesh.addBoundaryPar(inner,
                         forward ? BoundaryParType::xin_fwd : BoundaryParType::xin_bwd);
     mesh.addBoundaryPar(outer,
@@ -106,16 +157,16 @@ ShiftedMetricMap::ShiftedMetricMap(Mesh& m, BoutReal zlength_in, Options* opt)
     targets.push_back(outer);
   }
 
-  // A cell with targets in both directions has no other point along its
-  // field line for higher-order boundary conditions (as in FCITransform)
+  // A cell with targets in both directions: the number of cells between
+  // them limits the order of the boundary conditions (as in FCITransform)
   for (const auto& region : targets) {
+    const auto& opposite = ends[region->dir() > 0 ? 1 : 0];
     for (auto& point : *region) {
       const auto ind = point.ind();
-      for (const auto& other : targets) {
-        if (other->dir() != region->dir()
-            and other->contains(ind.x(), ind.y(), ind.z())) {
-          point.setValid(0);
-        }
+      const auto other = opposite.find((ind.x() * mesh.LocalNy) + ind.y());
+      if (other != opposite.end()) {
+        point.setValid(
+            static_cast<signed char>(std::abs(other->second - point.offset()) - 2));
       }
     }
   }

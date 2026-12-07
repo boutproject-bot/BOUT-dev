@@ -356,7 +356,14 @@ class GlobalField3DAccess;
  * As with FCI, the parallel slices are the only parallel connection, so
  * fields cannot be transformed to field-aligned form, and with 3D metrics
  * the metric at the neighbours is read from the grid file (forward_g_22
- * etc., which may be 2D). One y guard cell (MYG = 1).
+ * etc., which may be 2D).
+ *
+ * With two y guard cells (MYG = 2) the slices two steps along the field
+ * are the neighbours' neighbours, found by applying the map twice. A field
+ * line that ends after its first step gets a boundary point with offset
+ * +-2, as on FCI meshes, so that the parallel boundary conditions set the
+ * second slice to the first slice of the cell at the target (shifted in z
+ * to where the field line reaches that cell).
  */
 class ShiftedMetricMap : public ParallelTransform {
 public:

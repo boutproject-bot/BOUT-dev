@@ -292,7 +292,11 @@ Slices<T> makeslices(bool use_slices, const T& field) {
 /// which are the parallel slices of \p f.
 ///
 /// The results get parallel slices, so that the face values of the
-/// neighbouring cells are `lower.yup()` and `upper.ydown()`.
+/// neighbouring cells are `lower.yup()` and `upper.ydown()`. If \p f has two
+/// slices in each direction, these are reconstructed from the values one and
+/// two steps along the cell's own field line. With one slice they are the
+/// parallel slices of the reconstructed fields, which is only right where
+/// the slices are the values of single cells.
 template <typename CellEdges>
 void cellEdgesFromSlices(const Field3D& f, Field3D& lower, Field3D& upper) {
   CellEdges cellboundary;
@@ -309,7 +313,27 @@ void cellEdgesFromSlices(const Field3D& f, Field3D& lower, Field3D& upper) {
     lower[i] = s.L;
     upper[i] = s.R;
   }
-  f.getMesh()->communicate(lower, upper);
+  if (f.numberParallelSlices() < 2) {
+    f.getMesh()->communicate(lower, upper);
+    return;
+  }
+
+  const auto& f_up2 = f.yup(1);
+  const auto& f_down2 = f.ydown(1);
+  lower.splitParallelSlices();
+  upper.splitParallelSlices();
+  lower.yup() = copy(f_up);
+  upper.ydown() = copy(f_down);
+  auto& lower_up = lower.yup();
+  auto& upper_down = upper.ydown();
+  BOUT_FOR(i, f.getRegion("RGN_NOBNDRY")) {
+    Stencil1D up{.c = f_up[i.yp()], .m = f[i], .p = f_up2[i.yp(2)]};
+    cellboundary(up);
+    lower_up[i.yp()] = up.L;
+    Stencil1D down{.c = f_down[i.ym()], .m = f_down2[i.ym(2)], .p = f[i]};
+    cellboundary(down);
+    upper_down[i.ym()] = down.R;
+  }
 }
 
 /// Finite volume parallel divergence
