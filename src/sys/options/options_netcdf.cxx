@@ -88,7 +88,28 @@ void readGroup(const std::string& filename, const NcGroup& group, Options& resul
       break;
     }
     case 1: {
-      if (var_type == ncDouble or var_type == ncFloat) {
+      const bool is_real = var_type == ncDouble or var_type == ncFloat;
+      if (file and (is_real or var_type == ncInt or var_type == ncShort)) {
+        // Read the values only when used, and only the range used
+        const auto size = dims[0].getSize();
+        if (size > INT_MAX) {
+          throw BoutException("BadCast {} > {}", size, INT_MAX);
+        }
+        if (is_real) {
+          result[var_name] = Array<double>{};
+        } else {
+          result[var_name] = Array<int>{};
+        }
+        result[var_name].setLazyShape({static_cast<int>(size)});
+        // Copy file, so that the file is not closed while it may be read
+        const auto read = [file, var](int start, int count, auto* out) {
+          const std::vector<size_t> index{static_cast<size_t>(start)};
+          const std::vector<size_t> counts{static_cast<size_t>(count)};
+          var.getVar(index, counts, out);
+        };
+        result[var_name].setLazyLoad1D(
+            std::make_shared<const Options::LazyLoad1D>(Options::LazyLoad1D{read, read}));
+      } else if (is_real) {
         Array<double> value(static_cast<int>(dims[0].getSize()));
         var.getVar(value.begin());
         result[var_name] = value;
@@ -119,9 +140,14 @@ void readGroup(const std::string& filename, const NcGroup& group, Options& resul
       break;
     }
     case 3: {
-      if (var_type == ncDouble or var_type == ncFloat) {
+      if (var_type == ncDouble or var_type == ncFloat or var_type == ncInt) {
         if (file) {
-          result[var_name] = Tensor<double>(0, 0, 0);
+          // The placeholder keeps the type; the chunks are read as double
+          if (var_type == ncInt) {
+            result[var_name] = Tensor<int>(0, 0, 0);
+          } else {
+            result[var_name] = Tensor<double>(0, 0, 0);
+          }
           const auto s2i = [](size_t s) {
             if (s > INT_MAX) {
               throw BoutException("BadCast {} > {}", s, INT_MAX);
@@ -153,6 +179,12 @@ void readGroup(const std::string& filename, const NcGroup& group, Options& resul
                     var.getVar(index, count, value.begin());
                     return value;
                   }));
+        } else if (var_type == ncInt) {
+          Tensor<int> value(static_cast<int>(dims[0].getSize()),
+                            static_cast<int>(dims[1].getSize()),
+                            static_cast<int>(dims[2].getSize()));
+          var.getVar(value.begin());
+          result[var_name] = value;
         } else {
           Tensor<double> value(static_cast<int>(dims[0].getSize()),
                                static_cast<int>(dims[1].getSize()),
@@ -160,12 +192,6 @@ void readGroup(const std::string& filename, const NcGroup& group, Options& resul
           var.getVar(value.begin());
           result[var_name] = value;
         }
-      } else if (var_type == ncInt) {
-        Tensor<int> value(static_cast<int>(dims[0].getSize()),
-                          static_cast<int>(dims[1].getSize()),
-                          static_cast<int>(dims[2].getSize()));
-        var.getVar(value.begin());
-        result[var_name] = value;
       }
     }
     }
@@ -520,14 +546,19 @@ void writeGroup(const Options& options, NcGroup group,
   for (const auto& [name, child] : options) {
     if (child.isValue()) {
       try {
-        auto nctype = bout::utils::visit(NcTypeVisitor(), child.value);
+        // Values that are not loaded yet (lazy reading) are read in full
+        const Options::ValueType loaded =
+            child.is_loaded() ? Options::ValueType{} : child.getLoadedValue();
+        const Options::ValueType& value = child.is_loaded() ? child.value : loaded;
+
+        auto nctype = bout::utils::visit(NcTypeVisitor(), value);
 
         if (nctype.isNull()) {
           continue; // Skip this value
         }
 
         // Get spatial dimensions
-        auto spatial_dims = bout::utils::visit(NcDimVisitor(group), child.value);
+        auto spatial_dims = bout::utils::visit(NcDimVisitor(group), value);
 
         // Vector of all dimensions, including time
         std::vector<NcDim> dims{spatial_dims};
@@ -615,7 +646,7 @@ void writeGroup(const Options& options, NcGroup group,
           // No time index
 
           // Put the data into the variable
-          bout::utils::visit(NcPutVarVisitor(var), child.value);
+          bout::utils::visit(NcPutVarVisitor(var), value);
 
         } else {
           // Has a time index, so need the record index
@@ -635,8 +666,7 @@ void writeGroup(const Options& options, NcGroup group,
           count_index[0] = 1; // Writing one record
 
           // Put the data into the variable
-          bout::utils::visit(NcPutVarCountVisitor(var, start_index, count_index),
-                             child.value);
+          bout::utils::visit(NcPutVarCountVisitor(var, start_index, count_index), value);
 
           // We've just written a new time slice, so we need to update
           // the attribute to track it

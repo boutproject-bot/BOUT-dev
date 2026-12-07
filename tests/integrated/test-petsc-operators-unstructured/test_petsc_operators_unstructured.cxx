@@ -42,8 +42,17 @@ int main(int argc, char** argv) {
             .doc("Only create the unstructured Div_a_Grad_perp (reads the dagp_us_* "
                  "arrays and checks them)")
             .withDefault(false)) {
-      FV::Div_a_Grad_perp_FCI_unstructured::create(mesh, 1.0);
-      output.write("dagp operator created\n");
+      // With dagp_catch the error is reported by every rank that has it, to
+      // check that all ranks fail together
+      try {
+        FV::Div_a_Grad_perp_FCI_unstructured::create(mesh, 1.0);
+        output.write("dagp operator created\n");
+      } catch (const BoutException& e) {
+        if (not Options::root()["dagp_catch"].withDefault(false)) {
+          throw;
+        }
+        output.write("dagp failed on rank {}: {}\n", BoutComm::rank(), e.what());
+      }
       BoutFinalise();
       return 0;
     }
@@ -158,6 +167,7 @@ int main(int argc, char** argv) {
       } catch (const BoutException& e) {
         first = e.what();
       }
+      output.write("K2 failed on rank {}: {}\n", BoutComm::rank(), first);
       const bool released = par->k2_source == nullptr;
       try {
         par->hasK2();

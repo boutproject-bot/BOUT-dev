@@ -15,6 +15,7 @@
 
 #include <map>
 #include <memory>
+#include <vector>
 
 namespace FV {
 /// Vorticity:
@@ -90,6 +91,7 @@ struct MinMod;
 struct MC;
 struct Superbee;
 struct VanAlbada;
+struct VanAlbadaSmooth;
 struct WENO3;
 
 /*!
@@ -213,6 +215,26 @@ public:
   virtual Field3D operator()(const Field3D& a, const Field3D& f,
                              bool upwinding) const = 0;
 
+  /// One term Div(a Grad_perp(f)) of a batch call. a is held by value (a
+  /// copy shares the data), so it may be built from a temporary; f points to
+  /// a field of the caller that outlives the call. The data of f must not
+  /// change between building the term and the call: the call reads f then
+  struct Term {
+    Field3D a;
+    const Field3D* f;
+  };
+
+  /// Several terms in one call: the same results as one operator() call per
+  /// term, in the order of @p terms. Terms whose f points to the same object
+  /// may share work (the unstructured operator computes the gradient of each
+  /// distinct f once). Every rank must pass the same sequence of terms.
+  /// @param[out] flow_x, flow_z  Flows of each term (see operator()), or
+  ///                             nullptr (both) for none
+  virtual std::vector<Field3D> apply(const std::vector<Term>& terms,
+                                     std::vector<Field3D>* flow_x,
+                                     std::vector<Field3D>* flow_z,
+                                     bool upwinding) const;
+
   static std::shared_ptr<Div_a_Grad_perp_FCI> create(Mesh* mesh, BoutReal rho_s0);
 };
 
@@ -260,12 +282,24 @@ private:
 /// of the cell-averaged flux vector -a grad_perp f, in normalised units.
 /// Upwinding and flows need the optional grid arrays dagp_us_left/right and
 /// dagp_us_flowR/flowZ; without them upwinding throws and the flows are zero.
+///
+/// The batch call apply() without upwinding reads each matrix once for up to
+/// four terms (own kernel on PETSc's CSR arrays); its results differ from
+/// those of operator() at round-off. operator() and upwinding use PETSc's
+/// MatMult.
 class Div_a_Grad_perp_FCI_unstructured : public Div_a_Grad_perp_FCI {
 public:
   Field3D operator()(const Field3D& a, const Field3D& f, Field3D& flow_xlow,
                      Field3D& flow_zlow, bool upwinding) const override;
   Field3D operator()(const Field3D& a, const Field3D& f, bool upwinding) const override;
-  Div_a_Grad_perp_FCI_unstructured(Mesh* mesh, BoutReal rho_s0);
+  std::vector<Field3D> apply(const std::vector<Term>& terms, std::vector<Field3D>* flow_x,
+                             std::vector<Field3D>* flow_z,
+                             bool upwinding) const override;
+  /// @param single_pass  false: the batch call makes the PETSc calls of
+  ///                      operator() for each term (bitwise the same
+  ///                      results; for tests)
+  Div_a_Grad_perp_FCI_unstructured(Mesh* mesh, BoutReal rho_s0,
+                                   bool single_pass = true);
   ~Div_a_Grad_perp_FCI_unstructured() override;
 
   static std::shared_ptr<Div_a_Grad_perp_FCI> create(Mesh* mesh, BoutReal rho_s0);

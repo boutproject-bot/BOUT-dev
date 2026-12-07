@@ -241,6 +241,20 @@ int Mesh::get(Array<BoutReal>& var, const std::string& name) {
   return source->get(var, name) ? 0 : 1;
 }
 
+int Mesh::get(std::vector<int>& var, const std::string& name, int len, int offset) {
+  if (source == nullptr) {
+    return 1;
+  }
+  return source->get(this, var, name, len, offset) ? 0 : 1;
+}
+
+int Mesh::get(std::vector<BoutReal>& var, const std::string& name, int len, int offset) {
+  if (source == nullptr) {
+    return 1;
+  }
+  return source->get(this, var, name, len, offset) ? 0 : 1;
+}
+
 int Mesh::get(Field2D& var, const std::string& name, BoutReal def, bool communicate,
               CELL_LOC location) {
   TRACE("Loading 2D field: Mesh::get(Field2D, {:s})", name);
@@ -396,6 +410,47 @@ int Mesh::wallLayout() {
   return *wall_layout;
 }
 
+int Mesh::wallPlacement() {
+  if (!wall_placement.has_value()) {
+    if (source == nullptr) {
+      return 0;
+    }
+    int placement{0};
+    if (isUnstructured() and sourceHasVar("wall_placement")) {
+      get(placement, "wall_placement", 0);
+    }
+    if (placement != 0 and placement != 1) {
+      throw BoutException("unstructured grids must have wall_placement = 0 or 1 (or "
+                          "none); found wall_placement = {:d}",
+                          placement);
+    }
+    wall_placement = placement;
+  }
+  return *wall_placement;
+}
+
+void Mesh::checkRestartWallPlacement(const Options& restart) {
+  const bool has_placement = restart.isSet("wall_placement");
+  const int placement = has_placement ? restart["wall_placement"].as<int>() : 0;
+  if (placement != wallPlacement()) {
+    if (not has_placement) {
+      throw BoutException(
+          "The restart file has no wall_placement (written before BOUT++ saved it, "
+          "or by a tool that does not copy it; it counts as 0), the grid "
+          "wall_placement = {:d}: such a restart file fits only a grid with the walls "
+          "at the x ends. If it was written with this grid, add the integer "
+          "wall_placement = {:d} to the restart files",
+          wallPlacement(), wallPlacement());
+    }
+    throw BoutException(
+        "The restart file has wall_placement = {:d}, the grid wall_placement = {:d} "
+        "(0 if absent): the nodes of the grid are at other x positions than in the "
+        "run that wrote the restart file, so its fields do not fit the grid. Restart "
+        "with the grid the restart file was written with",
+        placement, wallPlacement());
+  }
+}
+
 void Mesh::createWallBoundaries() {
   if (!isUnstructured()) {
     return;
@@ -456,6 +511,13 @@ bool Mesh::sourceHasVar(const std::string& name) {
     return false;
   }
   return source->hasVar(name);
+}
+
+std::vector<int> Mesh::sourceVarShape(const std::string& name) {
+  if (source == nullptr) {
+    return {};
+  }
+  return source->getShape(name);
 }
 
 /// Wrapper for GridDataSource::hasXBoundaryGuards

@@ -102,6 +102,13 @@ public:
   OptionsIO& operator=(OptionsIO&&) noexcept = default;
 
   /// Read options from file
+  ///
+  /// With \p lazy = true, data may be read only when it is used (see
+  /// Options::is_loaded). A tree read lazily keeps the file open for as
+  /// long as it, or any copy of it, is alive, and each use reads from the
+  /// file. Writing to the same file while such a tree exists therefore
+  /// fails. Use read(false), which reads everything and closes the file,
+  /// if the file is to be written again.
   virtual Options read(bool lazy = true) = 0;
 
   /// Write options to file
