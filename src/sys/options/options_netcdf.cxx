@@ -520,14 +520,19 @@ void writeGroup(const Options& options, NcGroup group,
   for (const auto& [name, child] : options) {
     if (child.isValue()) {
       try {
-        auto nctype = bout::utils::visit(NcTypeVisitor(), child.value);
+        // Values that are not loaded yet (lazy reading) are read in full
+        const Options::ValueType loaded =
+            child.is_loaded() ? Options::ValueType{} : child.getLoadedValue();
+        const Options::ValueType& value = child.is_loaded() ? child.value : loaded;
+
+        auto nctype = bout::utils::visit(NcTypeVisitor(), value);
 
         if (nctype.isNull()) {
           continue; // Skip this value
         }
 
         // Get spatial dimensions
-        auto spatial_dims = bout::utils::visit(NcDimVisitor(group), child.value);
+        auto spatial_dims = bout::utils::visit(NcDimVisitor(group), value);
 
         // Vector of all dimensions, including time
         std::vector<NcDim> dims{spatial_dims};
@@ -615,7 +620,7 @@ void writeGroup(const Options& options, NcGroup group,
           // No time index
 
           // Put the data into the variable
-          bout::utils::visit(NcPutVarVisitor(var), child.value);
+          bout::utils::visit(NcPutVarVisitor(var), value);
 
         } else {
           // Has a time index, so need the record index
@@ -636,7 +641,7 @@ void writeGroup(const Options& options, NcGroup group,
 
           // Put the data into the variable
           bout::utils::visit(NcPutVarCountVisitor(var, start_index, count_index),
-                             child.value);
+                             value);
 
           // We've just written a new time slice, so we need to update
           // the attribute to track it

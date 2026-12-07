@@ -56,6 +56,8 @@ Options Options::copy() const {
   result.full_name = full_name;
   result.is_section = is_section;
   result.value_used = value_used;
+  result.lazyLoad = lazyLoad;
+  result.lazy_shape = lazy_shape;
 
   // Recursively copy children
   for (const auto& child_it : children) {
@@ -70,7 +72,8 @@ Options::Options(Options&& other) noexcept
     : value(std::move(other.value)), attributes(std::move(other.attributes)),
       parent_instance(other.parent_instance), full_name(std::move(other.full_name)),
       is_section(other.is_section), children(std::move(other.children)),
-      value_used(other.value_used) {
+      value_used(other.value_used), lazyLoad(std::move(other.lazyLoad)),
+      lazy_shape(std::move(other.lazy_shape)) {
 
   // Ensure that this is the parent of all children,
   // otherwise will point to the original Options instance
@@ -240,6 +243,8 @@ Options& Options::operator=(const Options& other) {
   is_section = other.is_section;
   children = other.children;
   value_used = other.value_used;
+  lazyLoad = other.lazyLoad;
+  lazy_shape = other.lazy_shape;
 
   // Ensure that this is the parent of all children,
   // otherwise will point to the original Options instance
@@ -261,6 +266,8 @@ Options& Options::operator=(Options&& other) noexcept {
   is_section = other.is_section;
   children = std::move(other.children);
   value_used = other.value_used;
+  lazyLoad = std::move(other.lazyLoad);
+  lazy_shape = std::move(other.lazy_shape);
 
   size_t len = other.full_name.size();
   std::string new_prefix = full_name;
@@ -875,12 +882,15 @@ T as_amt(const Options& self, const T& similar_to) {
     throw BoutException(_f("Option {:s} has no value"), self.str());
   }
 
+  // Values that are not loaded yet are read in full
+  const Options::ValueType loaded =
+      self.is_loaded() ? Options::ValueType{} : self.getLoadedValue();
   const T result = bout::utils::visit(
       ConvertContainer<T>{
           fmt::format(_f("Value for option {:s} cannot be converted to an {}"),
                       self.str(), bout::utils::typeName<T>()),
           similar_to},
-      self.value);
+      self.is_loaded() ? self.value : loaded);
 
   printNameValueSourceLine(self, bout::utils::typeName<T>());
 
@@ -1098,6 +1108,17 @@ std::vector<int> Options::getShape() const {
     return bout::utils::visit(GetDimensions{}, value);
   }
   return lazy_shape;
+}
+
+Options::ValueType Options::getLoadedValue() const {
+  if (is_loaded()) {
+    return value;
+  }
+  if (lazy_shape.size() != 3) {
+    throw BoutException("Option {:s}: cannot load data of shape {}", full_name,
+                        lazy_shape);
+  }
+  return doLazyLoad(0, lazy_shape[0] - 1, 0, lazy_shape[1] - 1, 0, lazy_shape[2] - 1);
 }
 
 void Options::recursively_update_names(size_t len, const std::string& new_prefix) {

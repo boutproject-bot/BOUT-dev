@@ -852,7 +852,8 @@ public:
 
   /// API for delayed loading of data from the grid file
   /// Currently only for 3D data
-  using lazyLoadFunction = std::unique_ptr<std::function<Tensor<BoutReal>(
+  /// Copies of an Options share the function. Setting a value removes it
+  using lazyLoadFunction = std::shared_ptr<const std::function<Tensor<BoutReal>(
       int xstart, int xend, int ystart, int yend, int zstart, int zend)>>;
   void setLazyLoad(lazyLoadFunction func) { lazyLoad = std::move(func); }
   /// Load and get a chunk of the data
@@ -868,6 +869,8 @@ public:
   /// Get the shape of the value
   std::vector<int> getShape() const;
   void setLazyShape(std::vector<int> shape) { lazy_shape = std::move(shape); }
+  /// The value, read in full if it is not loaded
+  ValueType getLoadedValue() const;
 
 private:
   /// The source label given to default values
@@ -898,6 +901,9 @@ private:
     attributes["source"] = std::move(source);
     value_used = false;
     is_section = false;
+    // The value replaces any data still to be loaded
+    lazyLoad = nullptr;
+    lazy_shape.clear();
   }
 
   template <typename T>
