@@ -221,12 +221,11 @@ PetscInt PetscIndexMapping::storedToPetsc(int stored_index) const {
 }
 
 void PetscIndexMapping::buildPermutation(PetscInt nlocal, PetscInt nglobal,
-                                         const std::vector<int>& stored_indices,
-                                         bool check) {
+                                         const std::vector<int>& stored_indices) {
   // A negative size is PETSC_DECIDE/PETSC_DETERMINE to MatSetSizes, which would
   // silently take the sum of the local sizes. nglobal comes from the grid file,
   // which every rank reads, so all ranks throw here, before any collective call
-  if (check and nglobal < 0) {
+  if (unstructured and nglobal < 0) {
     throw BoutException("The size of an index space is negative ({}); the grid file is "
                         "inconsistent",
                         nglobal);
@@ -268,7 +267,7 @@ void PetscIndexMapping::buildPermutation(PetscInt nlocal, PetscInt nglobal,
   // ranks fail together with the same error; the mappings are destroyed with the
   // base class. An empty space has nothing to check (PETSc's VecMin/VecMax of an
   // empty vector are +/-PETSC_MAX_REAL)
-  if (check and nglobal > 0) {
+  if (unstructured and nglobal > 0) {
     Vec ones{nullptr};
     Vec column_sums{nullptr};
     BOUT_DO_PETSC(MatCreateVecs(mat_stored_to_petsc, &column_sums, &ones));
@@ -349,7 +348,7 @@ std::optional<Field3D> PetscCellMapping::readWallNode(const Field3D& cell_number
 PetscCellMapping::PetscCellMapping(const Field3D& cell_number,
                                    const Field3D& forward_cell_number,
                                    const Field3D& backward_cell_number, int total_cells,
-                                   bool unstructured)
+                                   bool unstructured_mesh)
     : cell_number(cell_number), forward_cell_number(forward_cell_number),
       backward_cell_number(backward_cell_number),
       yup_region(create_region(forward_cell_number)),
@@ -359,7 +358,7 @@ PetscCellMapping::PetscCellMapping(const Field3D& cell_number,
   evolving_region = create_region(cell_number, walls);
   xin_region = create_region_xin(cell_number, walls);
   xout_region = create_region_xout(cell_number, walls);
-  no_inodes = unstructured;
+  unstructured = unstructured_mesh;
   std::vector<int> local_indices;
   const auto push_region = [&](const Region<Ind3D>& region, const Field3D& values) {
     BOUT_FOR_SERIAL(i, region) { local_indices.push_back(ROUND(values[i])); }
@@ -370,17 +369,17 @@ PetscCellMapping::PetscCellMapping(const Field3D& cell_number,
   push_region(yup_region, this->forward_cell_number);
   push_region(ydown_region, this->backward_cell_number);
   buildPermutation(static_cast<PetscInt>(local_indices.size()), total_cells,
-                   local_indices, unstructured);
+                   local_indices);
 }
 
 PetscLegMapping::PetscLegMapping(int total_legs, std::vector<int> local_leg_indices,
-                                 bool unstructured) {
-  no_inodes = unstructured;
+                                 bool unstructured_mesh) {
+  unstructured = unstructured_mesh;
   std::ranges::sort(local_leg_indices);
   local_leg_indices.erase(std::unique(local_leg_indices.begin(), local_leg_indices.end()),
                           local_leg_indices.end());
   buildPermutation(static_cast<PetscInt>(local_leg_indices.size()), total_legs,
-                   local_leg_indices, unstructured);
+                   local_leg_indices);
 }
 
 PetscCellVector makePetscCellVector(const PetscCellMappingPtr& mapping,

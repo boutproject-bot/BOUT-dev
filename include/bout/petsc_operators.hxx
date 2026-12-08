@@ -121,7 +121,7 @@ public:
   /// @brief Should operator matrices of this space not use the PETSc inode routines?
   ///
   /// Set for unstructured meshes, see @ref PetscOperator.
-  bool noInodes() const { return no_inodes; }
+  bool noInodes() const { return unstructured; }
 
   /// @brief Convert a locally owned stored index to its global PETSc row index.
   ///
@@ -157,13 +157,12 @@ protected:
   /// @param nglobal        Total number of rows across all ranks.
   /// @param stored_indices Mesh-file stored indices for the locally owned rows, in
   ///                       the order they should appear in the PETSc vector.
-  /// @param check          Check that @p nglobal is not negative and that the stored
-  ///                       indices of all ranks are a permutation of [0, nglobal)
-  ///                       (collective; unstructured meshes).
+  /// Unstructured meshes: checks that @p nglobal is not negative and that the
+  /// stored indices of all ranks are a permutation of [0, nglobal) (collective).
   void buildPermutation(PetscInt nlocal, PetscInt nglobal,
-                        const std::vector<int>& stored_indices, bool check = false);
+                        const std::vector<int>& stored_indices);
 
-  bool no_inodes{false};   ///< Operators of this space switch off PETSc inode routines.
+  bool unstructured{false}; ///< Space of an unstructured mesh (noInodes, checks).
   PetscInt global_size{0}; ///< Total global row count.
   PetscInt row_start{0};   ///< First global PETSc row owned locally.
   PetscInt row_end{0};     ///< One-past-last global PETSc row owned locally.
