@@ -1259,12 +1259,6 @@ public:
     /// @throws BoutException if the grid has no K2 matrices.
     Field3D Div_par_K_Grad_par_k2(const Field3D& K, const Field3D& f,
                                   bool bndry_flux = true) const;
-
-    /// @brief Div_par(Grad_par(f)) with the K2 divergence, boundary fluxes
-    /// included (the analogue of Div_par_Grad_par).
-    ///
-    /// @throws BoutException if the grid has no K2 matrices.
-    Field3D Div_par_Grad_par_k2(const Field3D& f) const;
   };
 
   /// @brief Assemble and return the full set of parallel SOM operators.

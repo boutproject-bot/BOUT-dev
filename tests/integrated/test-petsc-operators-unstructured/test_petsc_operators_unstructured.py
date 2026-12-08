@@ -6,7 +6,7 @@
 #   next to the walls with bndry_flux = false; the assembled Div_par_Grad_par
 #   equals the bndry_flux = true result; conservation with variable K; the
 #   same through label-based and expression boundary values;
-# * K2 (Div_par_K_Grad_par_k2, Div_par_Grad_par_k2, matrices k2_* written by
+# * K2 (Div_par_K_Grad_par_k2, matrices k2_* written by
 #   zoidberg): the same checks on the straight grid, exactness for f linear
 #   along y on a tilted grid, conservation, independence of the domain
 #   decomposition, and the conversion to normalised metrics;
@@ -115,10 +115,6 @@ def check_k2(path, tilted):
     slope = (10.0 / 16) / dl
     checks = {
         "K2 bndry_flux = true: divergence zero": np.max(np.abs(div_t)) / scale,
-        "K2 Div_par_Grad_par_k2 = bndry_flux = true result": np.max(
-            np.abs(get("k2_laplace_par") - div_t)
-        )
-        / scale,
         "K2 Div_par_K_Grad_par_mod(PetscOperatorK2) = Div_par_K_Grad_par_k2": np.max(
             np.abs(get("k2_div_mod") - div_t)
         )
@@ -568,7 +564,6 @@ def check_fail_together(grid):
 K2_OUTPUTS = (
     "k2_div_bndry",
     "k2_div_nobndry",
-    "k2_laplace_par",
     "k2_div_variable",
     "k2_div_variable_bndry",
 )

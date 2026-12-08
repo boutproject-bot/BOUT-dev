@@ -878,18 +878,15 @@ namespace {
 /// Half-step leg fluxes K * Grad f on both sides with the boundary treatment
 /// of the support operators (see getParallel): if bndry_flux, boundary legs
 /// weighted 2 if double_boundary, otherwise 1; without bndry_flux zero.
-/// Without K (nullptr) the flux is Grad f.
 std::pair<PetscForwardLegVector, PetscBackwardLegVector>
-legFluxes(const PetscOperators::Parallel& par, const Field3D* K, const Field3D& f,
+legFluxes(const PetscOperators::Parallel& par, const Field3D& K, const Field3D& f,
           bool bndry_flux, bool double_boundary) {
   auto flux_plus = par.Grad_plus(f);
   auto flux_minus = par.Grad_minus(f);
-  if (K != nullptr) {
-    const auto K_plus = par.Interp_plus(*K);
-    const auto K_minus = par.Interp_minus(*K);
-    flux_plus = PetscForwardLegVector::pointwiseMultiply(K_plus, flux_plus);
-    flux_minus = PetscBackwardLegVector::pointwiseMultiply(K_minus, flux_minus);
-  }
+  const auto K_plus = par.Interp_plus(K);
+  const auto K_minus = par.Interp_minus(K);
+  flux_plus = PetscForwardLegVector::pointwiseMultiply(K_plus, flux_plus);
+  flux_minus = PetscBackwardLegVector::pointwiseMultiply(K_minus, flux_minus);
   if (bndry_flux and double_boundary) {
     // A boundary face appears in only one half-operator (see getParallel):
     // weight 2 on boundary legs, i.e. flux * (2 - interior mask)
@@ -922,7 +919,7 @@ Field3D PetscOperators::Parallel::Div_par_K_Grad_par(const Field3D& K, const Fie
                                                      bool bndry_flux) const {
   // Boundary legs weighted 2 on unstructured meshes, 1 on structured meshes
   const auto [flux_plus, flux_minus] =
-      legFluxes(*this, &K, f, bndry_flux, f.getMesh()->isUnstructured());
+      legFluxes(*this, K, f, bndry_flux, f.getMesh()->isUnstructured());
   const auto div_minus = Div_minus(flux_plus);
   const auto div_plus = Div_plus(flux_minus);
   return (toField3D(div_minus, K) + toField3D(div_plus, K)) * 0.5;
@@ -932,18 +929,10 @@ Field3D PetscOperators::Parallel::Div_par_K_Grad_par_k2(const Field3D& K,
                                                         const Field3D& f,
                                                         bool bndry_flux) const {
   requireK2(*this);
-  const auto [flux_plus, flux_minus] = legFluxes(*this, &K, f, bndry_flux, true);
+  const auto [flux_plus, flux_minus] = legFluxes(*this, K, f, bndry_flux, true);
   const auto div_minus = (*Div_minus_k2)(flux_plus);
   const auto div_plus = (*Div_plus_k2)(flux_minus);
   return (toField3D(div_minus, K) + toField3D(div_plus, K)) * 0.5;
-}
-
-Field3D PetscOperators::Parallel::Div_par_Grad_par_k2(const Field3D& f) const {
-  requireK2(*this);
-  const auto [flux_plus, flux_minus] = legFluxes(*this, nullptr, f, true, true);
-  const auto div_minus = (*Div_minus_k2)(flux_plus);
-  const auto div_plus = (*Div_plus_k2)(flux_minus);
-  return (toField3D(div_minus, f) + toField3D(div_plus, f)) * 0.5;
 }
 
 PetscCellOperator makeNeumannOperator(const PetscCellMappingPtr& mapping,
