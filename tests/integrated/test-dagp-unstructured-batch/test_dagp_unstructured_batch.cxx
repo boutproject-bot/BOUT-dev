@@ -216,13 +216,18 @@ int main(int argc, char** argv) {
       }
     }
 
-    // One flow vector only
+    // One flow vector only, and a term without f: both throw
     int flow_error = 0;
     try {
       std::vector<Field3D> flow_x;
       reference->apply({{a, &f0}}, &flow_x, nullptr, false);
     } catch (const BoutException&) {
       flow_error = 1;
+    }
+    try {
+      reference->apply({{a, nullptr}}, nullptr, nullptr, false);
+      flow_error = 0;
+    } catch (const BoutException&) {
     }
 
     // The same f object with other data in a second batch call: the result

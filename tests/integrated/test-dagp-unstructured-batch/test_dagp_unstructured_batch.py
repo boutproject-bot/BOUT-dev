@@ -4,7 +4,8 @@
 #
 # * through the PETSc path the results and flows of 1 to 5 terms are bitwise
 #   those of single operator() calls (also an empty list, aliasing of a and
-#   f, flow vectors holding other fields); one flow vector only throws; a
+#   f, flow vectors holding other fields); one flow vector only and a term
+#   without f throw; a
 #   second call with new data in the same f gives the new result;
 # * the default single-pass kernel agrees with the PETSc path to 1e-12
 #   relative (results; flows relative to the largest flow), is finite
@@ -121,7 +122,7 @@ def test_dagp_unstructured_batch():
         if not max_flow > 0:
             failures.append(f"{label}: flows are zero")
         if flow_error != 1:
-            failures.append(f"{label}: one flow vector only did not throw")
+            failures.append(f"{label}: one flow vector only or a term without f did not throw")
         if not max_relative <= 1e-12 or not_finite != 0:
             failures.append(f"{label}: single-pass batch call differs")
         if not (kernel_mults == 0 and reference_mults > 0 and upwinding_mults > 0):
