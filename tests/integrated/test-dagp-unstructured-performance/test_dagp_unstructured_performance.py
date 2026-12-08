@@ -5,11 +5,15 @@
 # is not asserted (shared CI runners make wall-clock bounds unreliable).
 
 import netCDF4
+import pytest
 from boutdata.collect import collect
 from boututils.run_wrapper import build_and_log, launch_safe
 from zoidberg.unstructured import make_test_grid
 
 
+# Slower than the 300 s pytest timeout of run_integrated_tests.sh on slow
+# runners (CMakeLists.txt sets the same TIMEOUT for ctest)
+@pytest.mark.timeout(600)
 def test_dagp_unstructured_performance():
     make_test_grid("bout_mms_cyl", 64, filename="grid.fci.nc", ny=4)
     build_and_log("Perpendicular operator benchmark")

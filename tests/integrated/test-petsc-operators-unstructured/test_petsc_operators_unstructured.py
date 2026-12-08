@@ -18,6 +18,7 @@ import pathlib
 import shutil
 
 import numpy as np
+import pytest
 from boutdata.collect import collect
 from boututils.run_wrapper import build_and_log, launch, launch_safe
 from netCDF4 import Dataset
@@ -591,6 +592,9 @@ def check_k2_decomposition(grid, reference, path):
     return report(path, checks, tolerance=1e-12)
 
 
+# Slower than the 300 s pytest timeout of run_integrated_tests.sh on slow
+# runners (CMakeLists.txt sets the same TIMEOUT for ctest)
+@pytest.mark.timeout(600)
 def test_petsc_operators_unstructured():
     make_grid("grid.fci.nc", 0.0)
     make_grid("grid_tilted.fci.nc", 0.3)
