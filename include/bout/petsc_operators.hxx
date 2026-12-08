@@ -1304,11 +1304,6 @@ private:
   /// to this mesh: dl_file / dl_mesh per leg.
   void loadK2(const Parallel& par, const Parallel::K2Source& source) const;
 
-  /// Read one K2 CSR matrix (k2_<direction>_rows/columns/weights)
-  template <typename Operator>
-  Operator readK2Operator(const std::string& direction,
-                          const PetscLegMappingPtr& leg_mapping) const;
-
   mutable std::optional<PetscForwardOperator> cache_forward;
   mutable std::optional<PetscBackwardOperator> cache_backward;
   /// @brief Read a Field3D from the mesh, throwing if the field is absent.

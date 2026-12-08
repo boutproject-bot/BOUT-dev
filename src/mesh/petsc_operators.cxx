@@ -474,6 +474,26 @@ PetscOperators::PetscOperators(Mesh* mesh)
                                                            mesh->isUnstructured());
 }
 
+namespace {
+/// The rows of the CSR matrix @p name of the grid file that this rank owns,
+/// with the checks of readLocalCSR (collective: all ranks fail together).
+/// Rows of the space @p rows (size @p n_rows_name in the grid file), columns
+/// (of kind @p column_kind) of the space @p cols (size @p n_cols_name)
+template <typename Operator, typename Rows, typename Columns>
+Operator readOwnedRows(Mesh* mesh, const std::string& name, const Rows& rows,
+                       const std::string& n_rows_name, const Columns& cols,
+                       const std::string& n_cols_name, const std::string& column_kind) {
+  const bout::petsc::CSRSpec spec{name,
+                                  static_cast<int>(rows->globalSize()),
+                                  n_rows_name,
+                                  static_cast<int>(cols->globalSize()),
+                                  n_cols_name,
+                                  column_kind};
+  return Operator(rows, cols,
+                  bout::petsc::readLocalCSR(mesh, spec, rows->localStoredIndices()));
+}
+} // namespace
+
 PetscForwardOperator PetscOperators::forward() const {
   if (!mesh->isUnstructured()) {
     // Structured meshes: the whole arrays; rows beyond the end of the rows
@@ -483,14 +503,10 @@ PetscForwardOperator PetscOperators::forward() const {
                                  meshGetArray<int>("forward_columns"),
                                  meshGetArray<BoutReal>("forward_weights"));
   }
-  // Unstructured meshes: the owned rows, with the checks of readLocalCSR
-  const bout::petsc::CSRSpec spec{
-      "forward",        static_cast<int>(forward_leg_mapping->globalSize()),
-      "n_forward_legs", static_cast<int>(cell_mapping->globalSize()),
-      "total_cells",    "cell index"};
-  return PetscForwardOperator(
-      forward_leg_mapping, cell_mapping,
-      bout::petsc::readLocalCSR(mesh, spec, forward_leg_mapping->localStoredIndices()));
+  // Unstructured meshes: the owned rows
+  return readOwnedRows<PetscForwardOperator>(mesh, "forward", forward_leg_mapping,
+                                             "n_forward_legs", cell_mapping,
+                                             "total_cells", "cell index");
 }
 
 PetscBackwardOperator PetscOperators::backward() const {
@@ -502,14 +518,10 @@ PetscBackwardOperator PetscOperators::backward() const {
                                  meshGetArray<int>("backward_columns"),
                                  meshGetArray<BoutReal>("backward_weights"));
   }
-  // Unstructured meshes: the owned rows, with the checks of readLocalCSR
-  const bout::petsc::CSRSpec spec{
-      "backward",        static_cast<int>(backward_leg_mapping->globalSize()),
-      "n_backward_legs", static_cast<int>(cell_mapping->globalSize()),
-      "total_cells",     "cell index"};
-  return PetscBackwardOperator(
-      backward_leg_mapping, cell_mapping,
-      bout::petsc::readLocalCSR(mesh, spec, backward_leg_mapping->localStoredIndices()));
+  // Unstructured meshes: the owned rows
+  return readOwnedRows<PetscBackwardOperator>(mesh, "backward", backward_leg_mapping,
+                                              "n_backward_legs", cell_mapping,
+                                              "total_cells", "cell index");
 }
 
 template <typename LegTag>
@@ -753,22 +765,6 @@ BoutReal maxAbs(const LegVector& v) {
 }
 } // namespace
 
-template <typename Operator>
-Operator PetscOperators::readK2Operator(const std::string& direction,
-                                        const PetscLegMappingPtr& leg_mapping) const {
-  // Rows are cells, columns are legs. The checks are collective: all ranks fail
-  // together
-  const bout::petsc::CSRSpec spec{fmt::format("k2_{}", direction),
-                                  meshGetInt("total_cells"),
-                                  "total_cells",
-                                  static_cast<int>(leg_mapping->globalSize()),
-                                  fmt::format("n_{}_legs", direction),
-                                  "leg index"};
-  return Operator(
-      cell_mapping, leg_mapping,
-      bout::petsc::readLocalCSR(mesh, spec, cell_mapping->localStoredIndices()));
-}
-
 bool PetscOperators::Parallel::hasK2() const {
   if (k2_source) {
     // First use: read the matrices. On an error the message is kept and
@@ -827,10 +823,14 @@ void PetscOperators::loadK2(const Parallel& par, const Parallel::K2Source& sourc
   // Columns scaled from the lengths of the grid file to those of this mesh
   // (assigned to par only after all checks have passed)
   PetscForwardToCellOperator div_minus_k2 =
-      readK2Operator<PetscForwardToCellOperator>("forward", forward_leg_mapping)
+      readOwnedRows<PetscForwardToCellOperator>(mesh, "k2_forward", cell_mapping,
+                                                "total_cells", forward_leg_mapping,
+                                                "n_forward_legs", "leg index")
       * diagonal(length_plus);
   PetscBackwardToCellOperator div_plus_k2 =
-      readK2Operator<PetscBackwardToCellOperator>("backward", backward_leg_mapping)
+      readOwnedRows<PetscBackwardToCellOperator>(mesh, "k2_backward", cell_mapping,
+                                                 "total_cells", backward_leg_mapping,
+                                                 "n_backward_legs", "leg index")
       * diagonal(length_minus);
 
   // Conservation: every interior leg flux leaves one cell and enters others,
