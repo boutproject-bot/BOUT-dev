@@ -483,12 +483,9 @@ template <typename Operator, typename Rows, typename Columns>
 Operator readOwnedRows(Mesh* mesh, const std::string& name, const Rows& rows,
                        const std::string& n_rows_name, const Columns& cols,
                        const std::string& n_cols_name, const std::string& column_kind) {
-  const bout::petsc::CSRSpec spec{name,
-                                  static_cast<int>(rows->globalSize()),
-                                  n_rows_name,
-                                  static_cast<int>(cols->globalSize()),
-                                  n_cols_name,
-                                  column_kind};
+  const bout::petsc::CSRSpec spec{name,        static_cast<int>(rows->globalSize()),
+                                  n_rows_name, static_cast<int>(cols->globalSize()),
+                                  n_cols_name, column_kind};
   return Operator(rows, cols,
                   bout::petsc::readLocalCSR(mesh, spec, rows->localStoredIndices()));
 }

@@ -209,8 +209,9 @@ TEST_F(WallLayoutTest, OtherLayoutsRefused) {
        {std::pair{0, "found wall_layout = 0"}, std::pair{2, "found wall_layout = 2"}}) {
     grid["wall_layout"].force(layout);
     static_cast<FakeMesh*>(mesh)->setGridDataSource(new FakeGridDataSource(grid));
-    for (const auto& call : {std::function<void()>([]() { mesh->checkWallLayout(); }),
-                             std::function<void()>([]() { mesh->createWallBoundaries(); })}) {
+    for (const auto& call :
+         {std::function<void()>([]() { mesh->checkWallLayout(); }),
+          std::function<void()>([]() { mesh->createWallBoundaries(); })}) {
       EXPECT_THAT(call, ::testing::ThrowsMessage<BoutException>(::testing::AllOf(
                             ::testing::HasSubstr(
                                 "unstructured grids must have wall_layout = 1; "

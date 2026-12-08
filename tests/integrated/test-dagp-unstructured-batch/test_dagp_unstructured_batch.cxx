@@ -123,37 +123,39 @@ int main(int argc, char** argv) {
     BoutReal max_relative = 0.0;
     int not_finite = 0;
     // The single-pass batch call of op against the reference batch call
-    const auto compare = [&](const FV::Div_a_Grad_perp_FCI_unstructured& op,
-                             const std::vector<FV::Div_a_Grad_perp_FCI_unstructured::Term>& terms,
-                             const std::vector<Field3D>& batch,
-                             const std::vector<Field3D>* flow_x,
-                             const std::vector<Field3D>* flow_z, bool upwinding) {
-      std::vector<Field3D> x(3, f2);
-      std::vector<Field3D> z;
-      const auto result = op.apply(terms, flow_x != nullptr ? &x : nullptr,
-                                   flow_z != nullptr ? &z : nullptr, upwinding);
-      if (result.size() != batch.size()
-          or (flow_x != nullptr and (x.size() != batch.size() or z.size() != batch.size()))) {
-        ++not_finite;
-        return;
-      }
-      for (std::size_t k = 0; k < batch.size(); ++k) {
-        max_relative =
-            std::max(max_relative, relativeDifference(result[k], batch[k], not_finite));
-        if (flow_x != nullptr) {
-          // Both flows of a term by the flux scale of the term
-          const auto dx = maxDifference(x[k], (*flow_x)[k], not_finite);
-          const auto dz = maxDifference(z[k], (*flow_z)[k], not_finite);
-          const BoutReal scale = std::max(dx[1], dz[1]);
-          max_relative =
-              std::max({max_relative, scaled(dx[0], scale), scaled(dz[0], scale)});
-        }
-      }
-    };
+    const auto compare =
+        [&](const FV::Div_a_Grad_perp_FCI_unstructured& op,
+            const std::vector<FV::Div_a_Grad_perp_FCI_unstructured::Term>& terms,
+            const std::vector<Field3D>& batch, const std::vector<Field3D>* flow_x,
+            const std::vector<Field3D>* flow_z, bool upwinding) {
+          std::vector<Field3D> x(3, f2);
+          std::vector<Field3D> z;
+          const auto result = op.apply(terms, flow_x != nullptr ? &x : nullptr,
+                                       flow_z != nullptr ? &z : nullptr, upwinding);
+          if (result.size() != batch.size()
+              or (flow_x != nullptr
+                  and (x.size() != batch.size() or z.size() != batch.size()))) {
+            ++not_finite;
+            return;
+          }
+          for (std::size_t k = 0; k < batch.size(); ++k) {
+            max_relative = std::max(max_relative,
+                                    relativeDifference(result[k], batch[k], not_finite));
+            if (flow_x != nullptr) {
+              // Both flows of a term by the flux scale of the term
+              const auto dx = maxDifference(x[k], (*flow_x)[k], not_finite);
+              const auto dz = maxDifference(z[k], (*flow_z)[k], not_finite);
+              const BoutReal scale = std::max(dx[1], dz[1]);
+              max_relative =
+                  std::max({max_relative, scaled(dx[0], scale), scaled(dz[0], scale)});
+            }
+          }
+        };
     // Reference batch call against single calls made after it; the flow
     // vectors start with other contents (the call replaces them). Then the
     // single-pass call, and single calls of dagp after it
-    const auto check = [&](const std::vector<FV::Div_a_Grad_perp_FCI_unstructured::Term>& terms,
+    const auto check = [&](const std::vector<FV::Div_a_Grad_perp_FCI_unstructured::Term>&
+                               terms,
                            bool flows, bool upwinding, const std::string& name) {
       std::vector<Field3D> flow_x(7, f2);
       std::vector<Field3D> flow_z(1, f2);
@@ -278,7 +280,8 @@ int main(int argc, char** argv) {
         BOUT_DO_PETSC(PetscLogEventGetPerfInfo(0, mat_mult, &info));
         return info.count;
       };
-      const auto mults = [&](const FV::Div_a_Grad_perp_FCI_unstructured& op, bool upwinding) {
+      const auto mults = [&](const FV::Div_a_Grad_perp_FCI_unstructured& op,
+                             bool upwinding) {
         // Five terms (two calls of the kernel), with flows
         const std::vector<FV::Div_a_Grad_perp_FCI_unstructured::Term> terms{
             {a, &f0}, {f2, &f1}, {2.0 * a, &f0}, {a, &f3}, {f1, &f4}};

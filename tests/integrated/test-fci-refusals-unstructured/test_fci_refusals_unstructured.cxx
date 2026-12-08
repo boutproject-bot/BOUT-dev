@@ -19,11 +19,12 @@ int main(int argc, char** argv) {
   BoutInitialise(argc, argv);
   {
     using bout::globals::mesh;
-    const auto action = Options::root()["action"]
-                            .doc("none, integrate (integrateParallelSlices), dagp "
-                                 "or upwind (Div_a_Grad_perp_FCI_unstructured without and with "
-                                 "upwinding)")
-                            .withDefault<std::string>("none");
+    const auto action =
+        Options::root()["action"]
+            .doc("none, integrate (integrateParallelSlices), dagp "
+                 "or upwind (Div_a_Grad_perp_FCI_unstructured without and with "
+                 "upwinding)")
+            .withDefault<std::string>("none");
     // Creates the parallel transform (FCI maps)
     mesh->getCoordinates();
     Field3D f = FieldFactory::get()->create3D("f", Options::getRoot(), mesh);

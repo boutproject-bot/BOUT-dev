@@ -254,7 +254,8 @@ int main(int argc, char** argv) {
     const Field3D k2_result = Div_par_K_Grad_par_mod(
         K, input, flow_ylow, false, bout::ConductionMethod::PetscOperatorK2);
     fci_op_test("div_par_K_grad_par_k2", dump, input, k2_result);
-    dump["div_par_K_grad_par_k2_integral"] = relativeIntegral(cellVolume(mesh), k2_result);
+    dump["div_par_K_grad_par_k2_integral"] =
+        relativeIntegral(cellVolume(mesh), k2_result);
   }
   fci_op_test("laplace_par", dump, input, Laplace_par(input));
 
