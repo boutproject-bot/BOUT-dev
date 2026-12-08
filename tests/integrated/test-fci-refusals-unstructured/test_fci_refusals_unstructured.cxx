@@ -21,9 +21,9 @@ int main(int argc, char** argv) {
     using bout::globals::mesh;
     const auto action =
         Options::root()["action"]
-            .doc("none, integrate (integrateParallelSlices), dagp "
-                 "or upwind (Div_a_Grad_perp_FCI_unstructured without and with "
-                 "upwinding)")
+            .doc("none, integrate (integrateParallelSlices), dagp, upwind "
+                 "or flows (Div_a_Grad_perp_FCI_unstructured without and with "
+                 "upwinding, and with the flows)")
             .withDefault<std::string>("none");
     // Creates the parallel transform (FCI maps)
     mesh->getCoordinates();
@@ -35,6 +35,11 @@ int main(int argc, char** argv) {
     } else if (action == "dagp" or action == "upwind") {
       const auto dagp = FV::Div_a_Grad_perp_FCI_unstructured::create(mesh, 1.0);
       const Field3D result = (*dagp)(f, f, action == "upwind");
+    } else if (action == "flows") {
+      const auto dagp = FV::Div_a_Grad_perp_FCI_unstructured::create(mesh, 1.0);
+      Field3D flow_R;
+      Field3D flow_Z;
+      const Field3D result = (*dagp)(f, f, flow_R, flow_Z, false);
     } else if (action != "none") {
       throw BoutException("Unknown action '{}'", action);
     }

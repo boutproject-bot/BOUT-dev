@@ -274,8 +274,10 @@ In brief:
   with the larger value (zoidberg writes the order-4 fit around that node,
   evaluated at the face point), and the flow diagnostics are the R and Z
   components of the cell-averaged flux vector; both need the optional
-  ``dagp_us_left/right`` and ``dagp_us_flowR/flowZ`` matrices (older grids
-  without them throw on upwinding and return zero flows).
+  ``dagp_us_left/right`` and ``dagp_us_flowR/flowZ`` matrices, which
+  zoidberg writes only on request (``build_grid_data(..., upwinding=True,
+  flows=True)``). They are read on the first call that uses them; such a
+  call on a grid without them throws.
 
 - The grid integer ``wall_layout`` must be 1: grids without it, or with
   another value (written by older zoidberg versions, which stored the wall

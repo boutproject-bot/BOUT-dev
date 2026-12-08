@@ -250,7 +250,9 @@ private:
 /// aligned with x or z): flow_xlow and flow_zlow return the R and Z components
 /// of the cell-averaged flux vector -a grad_perp f, in normalised units.
 /// Upwinding and flows need the optional grid arrays dagp_us_left/right and
-/// dagp_us_flowR/flowZ; without them upwinding throws and the flows are zero.
+/// dagp_us_flowR/flowZ (zoidberg writes them only with upwinding=True and
+/// flows=True); they are read on the first call that uses them, and such a
+/// call throws if the grid file has none.
 ///
 /// The batch call apply() without upwinding reads each matrix once for up to
 /// four terms (own kernel on PETSc's CSR arrays); its results differ from
