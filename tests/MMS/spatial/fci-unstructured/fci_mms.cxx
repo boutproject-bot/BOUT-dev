@@ -152,6 +152,22 @@ std::array<BoutReal, 3> solutionError(Mesh* mesh, bout::ConductionMethod method,
 /// classical Runge-Kutta method (explicit, so no SUNDIALS or CVODE), step
 /// 2 / rho with rho the spectral radius of L from a power iteration.
 /// Returns {max_t E(t) / E(0), E(end) / E(0), steps}, E = sum dV u^2.
+/// Cell volume dy * dagp_us_volume (without dy: the area in the plane)
+Field3D cellVolume(Mesh* mesh, bool with_dy = true) {
+  Field3D volume{mesh};
+  mesh->get(volume, "dagp_us_volume", 0.0, false);
+  if (with_dy) {
+    volume *= mesh->getCoordinates()->dy();
+  }
+  return volume;
+}
+
+/// Volume integral of @p x relative to that of |x| (0 if conservative)
+BoutReal relativeIntegral(const Field3D& volume, const Field3D& x) {
+  return mean(volume * x, true, "RGN_EVOLVING")
+         / mean(volume * abs(x), true, "RGN_EVOLVING");
+}
+
 std::array<BoutReal, 3> energyGrowth(Mesh* mesh, bout::ConductionMethod method,
                                      BoutReal end_time) {
   Field3D one{1.0, mesh};
@@ -162,9 +178,7 @@ std::array<BoutReal, 3> energyGrowth(Mesh* mesh, bout::ConductionMethod method,
     mesh->communicate(w);
     return Div_par_K_Grad_par_mod(one, w, flow, false, method);
   };
-  Field3D volume{mesh};
-  mesh->get(volume, "dagp_us_volume", 0.0, false);
-  volume *= mesh->getCoordinates()->dy();
+  const Field3D volume = cellVolume(mesh);
   auto energy = [&](const Field3D& v) {
     return mean(volume * SQ(v), true, "RGN_EVOLVING");
   };
@@ -229,16 +243,9 @@ int main(int argc, char** argv) {
   const Field3D som = Div_par_K_Grad_par_mod(K, input, flow_ylow, false,
                                              bout::ConductionMethod::PetscOperator);
   fci_op_test("div_par_K_grad_par_som", dump, input, som);
-  {
-    // Conservation in the physical volume dy * dagp_us_volume (field lines
-    // are closed: no parallel boundaries)
-    Field3D volume{mesh};
-    mesh->get(volume, "dagp_us_volume", 0.0, false);
-    volume *= mesh->getCoordinates()->dy();
-    dump["div_par_K_grad_par_som_integral"] =
-        mean(volume * som, true, "RGN_EVOLVING")
-        / mean(volume * abs(som), true, "RGN_EVOLVING");
-  }
+  // Conservation in the physical volume dy * dagp_us_volume (field lines
+  // are closed: no parallel boundaries)
+  dump["div_par_K_grad_par_som_integral"] = relativeIntegral(cellVolume(mesh), som);
   // K2 divergence (matrices from the grid file; only if requested)
   const bool k2 = Options::root()["k2"]
                       .doc("Test the K2 divergence (needs the K2 matrices in the grid)")
@@ -247,12 +254,7 @@ int main(int argc, char** argv) {
     const Field3D k2_result = Div_par_K_Grad_par_mod(
         K, input, flow_ylow, false, bout::ConductionMethod::PetscOperatorK2);
     fci_op_test("div_par_K_grad_par_k2", dump, input, k2_result);
-    Field3D volume{mesh};
-    mesh->get(volume, "dagp_us_volume", 0.0, false);
-    volume *= mesh->getCoordinates()->dy();
-    dump["div_par_K_grad_par_k2_integral"] =
-        mean(volume * k2_result, true, "RGN_EVOLVING")
-        / mean(volume * abs(k2_result), true, "RGN_EVOLVING");
+    dump["div_par_K_grad_par_k2_integral"] = relativeIntegral(cellVolume(mesh), k2_result);
   }
   fci_op_test("laplace_par", dump, input, Laplace_par(input));
 
@@ -344,11 +346,8 @@ int main(int argc, char** argv) {
 
     // Conservation: every plane is closed (periodic in Z, zero-flux walls in
     // R), so the volume integral vanishes
-    Field3D volume{mesh};
-    mesh->get(volume, "dagp_us_volume", 0.0, false);
     dump["FV_div_a_grad_perp_integral"] =
-        mean(volume * dagp_result, true, "RGN_EVOLVING")
-        / mean(volume * abs(dagp_result), true, "RGN_EVOLVING");
+        relativeIntegral(cellVolume(mesh, false), dagp_result);
   }
 
   bout::writeDefaultOutputFile(dump);
