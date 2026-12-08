@@ -57,16 +57,11 @@ operator_order = {
     "FV_div_par_fvv": 1,
 }
 # Support operators (PetscOperators::Parallel). The gradient converges at
-# order 2 (asserted). The divergence, built as the adjoint of the gradient, is
-# not locally consistent on these irregular meshes: the adjoint of the
-# interpolation does not return each cell its own volume, so its error does
-# not decrease with resolution (so_div_par 0.14, 0.14, 0.25, 0.43 for
-# n = 8...64), and neither do the operators built from it (Div_par_Grad_par,
-# Div_par_K_Grad_par; the solution of a diffusion problem still converges, at
-# order 0.6-0.9). On structured grids all four
-# converge at order 2 (../fci). Their orders are reported, not asserted; the
-# errors must stay below these bounds (regression check, about 1.5x the
-# measured largest error).
+# order 2 (asserted). The divergence, the adjoint of the gradient, is not
+# locally consistent on these irregular meshes, so its error and that of the
+# operators built from it do not decrease with resolution. Their orders are
+# reported, not asserted; the errors must stay below these bounds (about 1.5x
+# the largest error).
 RECORD_ONLY = {
     "div_par_K_grad_par_som": 0.15,
     "so_div_par": 0.65,

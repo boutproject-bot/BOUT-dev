@@ -726,7 +726,7 @@ PetscOperators::Parallel PetscOperators::getParallel() const {
   if (mesh->sourceHasVar("k2_forward_weights")
       or mesh->sourceHasVar("k2_backward_weights")) {
     // Keep the leg quantities of this mesh needed to read the K2 matrices;
-    // they are read only if a K2 operator is used (P-154)
+    // they are read only if a K2 operator is used
     par.k2_source = std::make_shared<const Parallel::K2Source>(Parallel::K2Source{
         this, PetscForwardLegVector::pointwiseMultiply(dV_leg_plus, inv_dl_plus),
         PetscBackwardLegVector::pointwiseMultiply(dV_leg_minus, inv_dl_minus),

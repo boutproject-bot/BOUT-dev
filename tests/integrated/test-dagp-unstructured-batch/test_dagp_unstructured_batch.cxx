@@ -90,7 +90,7 @@ int main(int argc, char** argv) {
 
     // dagp: the default operator (single-pass batch call on unstructured
     // meshes); reference: the batch call through the PETSc calls of
-    // operator() (DAGP-1), bitwise as single calls
+    // operator(), bitwise as single calls
     const auto dagp = FV::Div_a_Grad_perp_FCI::create(mesh, 1.0);
     const auto unstructuredReference = [&](BoutReal rho_s0) {
       return std::make_shared<FV::Div_a_Grad_perp_FCI_unstructured>(mesh, rho_s0, false);

@@ -1,67 +1,18 @@
-# Support operators on an unstructured grid with parallel walls:
+# Support operators and the K2 divergence on unstructured grids with parallel
+# walls, on 1 and 2 ranks:
 #
-# * the cell volume is dy * dagp_us_volume (not J dy dagp_us_volume);
-# * for f linear along a straight field (d f / d l = 1) and K = 1, the
-#   divergence Div_par(K Grad_par f) vanishes everywhere with
-#   bndry_flux = true (the full boundary flux enters and leaves), and with
-#   bndry_flux = false it is -1/dl and +1/dl at the cells next to the upper
-#   and lower walls (the flux through the walls is removed);
-# * the assembled Div_par_Grad_par equals the bndry_flux = true result;
-# * with a variable coefficient and bndry_flux = false, the integral of the
-#   divergence in the physical volume dy * dagp_us_volume vanishes;
-# * the boundary values give the same result when set through the
-#   label-based Field3D::applyParallelBoundary (the labels FCI_forward and
-#   FCI_backward each name two regions) and in expression form (evaluated at
-#   the real boundary position on unstructured meshes).
-#
-# Run on 1 rank and on 2 ranks (split in y, so that the walls are on
-# different ranks).
-#
-# K2 divergence (Div_par_K_Grad_par_k2, conduction_method = PetscOperatorK2;
-# matrices k2_* written into the grid file by zoidberg):
-#
-# * on the straight-field grid the same checks as for the support operator,
-#   plus Div_par_Grad_par_k2 and the Div_par_K_Grad_par_mod dispatch (also
-#   with variable K and bndry_flux = false);
-# * on a tilted-field grid (constant B_z: field lines cross the irregular
-#   plane meshes, so the overlaps are not trivial), f linear along y, i.e.
-#   along the field lines, gives an exactly zero divergence with
-#   bndry_flux = true and -+ (dy/dl)/dl at the upper/lower walls with
-#   bndry_flux = false (the support-operator divergence is not exact here);
-# * conservation: with bndry_flux = false the dV integral vanishes, and with
-#   bndry_flux = true it equals the boundary flux, which enters through the
-#   boundary legs as in the support operator (same integral);
-# * on a grid without the K2 matrices, both entry points throw an error that
-#   names the missing matrices;
-# * grids with broken K2 matrices stop with their own errors: an unsupported
-#   k2_version, a perturbed weight (not conservative) and a column outside
-#   the leg range; without K2 (k2 = false: the support operator and
-#   Div_par_K_Grad_par_mod(PetscOperator) only) the same grids run, as the
-#   K2 matrices are read only when a K2 operator is used;
-# * the same for the other consistency checks of the grid data: a k2 rows array
-#   of the wrong length, an inconsistent CSR matrix (rows[-1] != number of
-#   entries), a dagp_us_facepoint_owner array of the wrong length and
-#   dagp_us_{gradp,value,div}_ncols that do not match the grid; each run stops
-#   with the message of its check (an unmodified grid creates the operator);
-# * the same checks for every dagp_us_* matrix as for K2: a rows array of the
-#   wrong length (one entry short; gradp, left, div, flowZ), an inconsistent
-#   CSR matrix (rows[-1] != number of entries: value, right; rows not
-#   non-decreasing: div) and a column index outside [0, ncols) (gradp,
-#   div, flowR); the dagp cases run on 1 rank and on 2 ranks (NYPE = 2);
-# * the ranks read only their own rows of these matrices, and the column range
-#   is checked on those: a column outside the range in a row owned by one rank
-#   only (the first and the last evolving cell, on the ranks of the two y
-#   halves, NYPE = 2) makes both ranks stop with the same error, which names
-#   the rank that found it (dagp: div, K2: forward); without the catch
-#   options the run stops, without a hang;
-# * the K2 results with the nodes split between 2 ranks (NXPE = 2) are those
-#   on 1 rank, on the straight and on the tilted grid;
-# * normalised metric (length_normalisation = L: g_ij / L^2, J / L^3, as
-#   Hermes-3 does on FCI grids): the K2 weights in the grid file contain
-#   1/dl of the unnormalised metric and must be converted to the mesh
-#   lengths. The K2 checks hold with the normalised dl, and with variable K
-#   and the Dirichlet wall values of f the K2 and support-operator results
-#   are those without normalisation times L^2.
+# * cell volume dy * dagp_us_volume; for f linear along a straight field and
+#   K = 1, Div_par(K Grad_par f) vanishes with bndry_flux = true and is -+1/dl
+#   next to the walls with bndry_flux = false; the assembled Div_par_Grad_par
+#   equals the bndry_flux = true result; conservation with variable K; the
+#   same through label-based and expression boundary values;
+# * K2 (Div_par_K_Grad_par_k2, Div_par_Grad_par_k2, matrices k2_* written by
+#   zoidberg): the same checks on the straight grid, exactness for f linear
+#   along y on a tilted grid, conservation, independence of the domain
+#   decomposition, and the conversion to normalised metrics;
+# * grids without K2 matrices, and grids with broken K2 or dagp_us_* data
+#   (version, weights, row lengths, CSR structure, column range, face-point
+#   owner, ncols), stop with their own errors on all ranks together.
 
 import pathlib
 import shutil
@@ -242,7 +193,7 @@ def make_grid(filename, Bz):
         ny=16,
         Ly=10.0,
         walls_y=True,
-        dirichlet_walls=False,  # keep the grid of the former default
+        dirichlet_walls=False,  # no Dirichlet wall nodes
         k2=True,  # zoidberg writes K2 by default only with centroid unknowns
     )
     assert has_k2(filename), f"{filename} has no K2 matrices"

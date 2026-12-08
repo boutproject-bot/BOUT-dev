@@ -1,5 +1,6 @@
 // Refusals on unstructured meshes: loads the mesh and the FCI maps, then
-// does one action that some meshes or options refuse. See runtest.
+// does one action that some meshes or options refuse. See
+// test_fci_refusals_unstructured.py.
 
 #include "bout/bout.hxx"
 #include "bout/coordinates.hxx"

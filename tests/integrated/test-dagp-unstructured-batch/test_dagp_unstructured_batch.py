@@ -1,34 +1,17 @@
 # Batch call of the unstructured perpendicular operator
-# (FV::Div_a_Grad_perp_FCI::apply, terms with the same f share one face
+# (FV::Div_a_Grad_perp_FCI::apply; terms with the same f share one face
 # gradient):
 #
-# * the result and the flows of every term are bitwise those of a single
-#   operator() call, for 1 to 5 terms with repeated and distinct f, with and
-#   without flows, with and without upwinding; the coefficients are
-#   temporaries held by the terms; also an empty term list, a and f the
-#   same object, one a for several terms, and flow vectors that hold other
-#   fields before the call;
-# * passing one flow vector only throws;
-# * the same f object with other data in a second batch call gives the
-#   result for the new data;
-# * the default batch call (single pass over each matrix, own kernel; up to
-#   4 terms at a time) agrees with the PETSc path at round-off: for every
-#   result, max |difference| / max |reference| over the field <= 1e-12;
-#   for both flows of a term, max |difference| / S <= 1e-12 with the flux
-#   scale S = max(max |flowR|, max |flowZ|) of the reference (all cells and
-#   ranks; the flowZ of the R-only field f4 nearly cancels); both are
-#   finite everywhere; also for a second operator with other matrices.
-#   Single calls after it are bitwise unchanged.
-#
-# * the default batch call really takes the single-pass kernel: it makes no
-#   MatMult call (PETSc event log, all ranks), while the reference batch
-#   call and the default call with upwinding (PETSc path) make some.
-#
-# Run on 1, 2 and 3 ranks (NXPE: the face gradients need ghost cells). Also
-# on a grid with Dirichlet wall nodes at the x ends (3 x 12 nodes per plane:
-# 12 inner wall, 12 evolving, 12 outer wall nodes, 4 planes): with NXPE = 3
-# ranks 0 and 2 hold only wall nodes (checked from the grid's wall_node),
-# and with NYPE = 2 (split in y). All checks above hold in every run.
+# * through the PETSc path the results and flows of 1 to 5 terms are bitwise
+#   those of single operator() calls (also an empty list, aliasing of a and
+#   f, flow vectors holding other fields); one flow vector only throws; a
+#   second call with new data in the same f gives the new result;
+# * the default single-pass kernel agrees with the PETSc path to 1e-12
+#   relative (results; flows relative to the largest flow), is finite
+#   everywhere, and makes no MatMult call;
+# * on 1, 2 and 3 ranks, and on a grid with Dirichlet wall nodes at the
+#   x ends where ranks hold only wall nodes (NXPE = 3) or the grid is split
+#   in y (NYPE = 2).
 
 import pathlib
 import shutil

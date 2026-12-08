@@ -1,79 +1,25 @@
-# Dirichlet wall nodes inside the x range (grid integer wall_layout = 1,
-# the only layout of unstructured grids): one right-hand-side evaluation.
+# Dirichlet wall nodes inside the x range (wall_layout = 1, the only layout
+# of unstructured grids): one right-hand-side evaluation of
+# dT/dt = Grad2_par2(T) + Grad_par(T) + Div(K Grad_perp T) + K on a zoidberg
+# slab (walls spread along x, wall_placement = 1; field lines leave through
+# the walls), with bndry_xin/xout = dirichlet_node(...). Checks, relative to
+# the largest value of the run on 1 rank (REL_TOL):
 #
-# * grid: a zoidberg slab, 9 x 8 nodes per plane, 8 planes, Dirichlet walls
-#   at the smallest and largest R (8 nodes each) inside the x range, spread
-#   along x among the evolving nodes (zoidberg's default, wall_placement =
-#   1), MXG = 1. The field has a small constant B_R, so some evolving nodes and
-#   some wall nodes have field lines that leave through the walls (parallel
-#   boundary points for the evolving nodes; wall nodes are never parallel
-#   boundary points);
-# * model: dT/dt = Grad2_par2(T) + Grad_par(T) + Div(K Grad_perp T) + K
-#   (FCI parallel slices from the precomputed interpolation, the
-#   unstructured perpendicular operator, and a source that is nonzero at the
-#   wall nodes too), bndry_xin/xout = dirichlet_node(...) with wall
-#   values that differ from the initial profile, evaluated once by a solver
-#   that only calls the right-hand side (with the solver's boundary
-#   handling before and after it).
+# 1. ddt on the evolving cells (matched by cell_number) and 2. T on all cells
+#    are those on 1 rank, on 2 ranks (NXPE = 2);
+# 3. ddt is 0 at the wall nodes and their parallel slices are their values;
+# 4. the walls at the x ends (wall_placement = "ends") give the same result;
+#    bndry_wall_out / bndry_wall_in are accepted;
+# 5. with solver:mms = true the wall nodes do not evolve and have no error;
+# 6. the case is not trivial (parallel boundary points, nonzero terms);
+# 7. ranks that hold only wall nodes (NXPE = 4) give the result on 1 rank;
+# 8. grids without wall_layout = 1 or with wall_placement = 2 are refused at
+#    mesh load; 9. so is an old grid with the walls in the x guard cells,
+#    before the processor split;
+# 10. a restart file with another wall_placement (or without it) is refused.
 #
-# Checks, with the tolerance fixed before the first run (REL_TOL, relative
-# to the largest value of the reference, the run on 1 rank):
-#
-# 1. The time derivative on the evolving cells, matched by cell_number, is
-#    that of the reference on 2 ranks (NXPE = 2);
-# 2. T on all cells, including the wall nodes (set by dirichlet_node), is
-#    that of the reference;
-# 3. the time derivative is exactly 0 at the wall nodes (set by the
-#    solver: the right-hand side is not zero there), and their parallel
-#    slices are their own values (T_yup = T_ydown = T exactly), on 1 and
-#    2 ranks;
-# 4. the same mesh with the walls at the x ends (zoidberg wall_placement =
-#    "ends", as in older grids; only the x positions of the nodes differ):
-#    on 2 ranks, checks 1 to 3 against the reference, matched by
-#    cell_number. On this grid rank 0 holds no outer wall node; there
-#    bndry_wall_out (the outer wall region by name) is accepted and gives
-#    the same result as bndry_xout. bndry_wall_in is a recognised option on
-#    a grid without wall nodes (no rank has the region);
-# 5. with solver:mms = true the MMS source does not evolve the wall nodes
-#    (ddt == 0 there) and their MMS error E_T is 0 (not counted);
-# 6. the test is not trivial: parallel and perpendicular parts are nonzero,
-#    there are parallel boundary points, and wall nodes whose field lines
-#    leave the domain (forward/backward R beyond the walls);
-# 7. ranks that hold only wall nodes (a 4 x 8 slab with the walls at the
-#    x ends, wall_placement = "ends": 8 inner wall, 16 evolving and 8 outer
-#    wall nodes per plane, NXPE = 4, so ranks 0 and 3 have no evolving
-#    cells and no PETSc leg rows): the run succeeds, and
-#    the time derivative, the parallel part (precomputed PETSc interpolation)
-#    and the perpendicular part (PETSc operator) on the evolving cells and T
-#    on all cells are those on 1 rank (REL_TOL); ddt == 0 and identity slices
-#    at the wall cells.
-# 8. Unstructured grids without wall_layout = 1 are refused at mesh load:
-#    the grid above without wall_layout, with wall_layout = 0 (the old
-#    layout, wall nodes in the x guard cells) and with wall_layout = 2 must
-#    stop with the error "unstructured grids must have wall_layout = 1".
-#    A grid with wall_placement = 2 must stop at mesh load with "unstructured
-#    grids must have wall_placement = 0 or 1".
-# 9. An old (layout 0) grid, as older zoidberg versions wrote it (no
-#    wall_layout, no wall_node, wall nodes in the x guard cells, MXG = 8),
-#    on 4 ranks without NXPE: it must stop with the same error before the
-#    processor split. With the check after the split, NXPE = 4 gives 6 x
-#    cells per rank < MXG and the run stopped with "Grid X size must be >=
-#    guard cell size" instead. The refusal is looked for in stdout and in
-#    the BOUT.log.N of all ranks (rank 0 can be killed by another rank's
-#    MPI_Abort before it writes the error to stdout); "Domain split" must be
-#    in none of them.
-# 10. Restart files are x-indexed, so a restart file written on the grid of
-#    check 1 (wall_placement = 1) is refused on the grid of check 4
-#    (wall_placement = 0) and the reverse, with the error "The restart file
-#    has wall_placement = ..., the grid wall_placement = ..."; on the grid
-#    that wrote it, the restart runs and T is that of the first run. A
-#    restart file without wall_placement (as written before it was saved;
-#    counts as 0) is refused on the grid of check 1 with the error "The
-#    restart file has no wall_placement".
-#
-# Negative control: another outer wall value (bndry_xout) on 2 ranks must
-# fail checks 1 and 2.
-# The test fails if a control is not detected.
+# Negative control: another outer wall value on 2 ranks must fail checks 1
+# and 2.
 
 import pathlib
 import shutil
@@ -85,7 +31,7 @@ from netCDF4 import Dataset
 from zoidberg.field import Slab
 from zoidberg.unstructured import UnstructuredPoloidalGrid, make_unstructured_grid
 
-REL_TOL = 1e-12  # fixed before the first run
+REL_TOL = 1e-12
 XOUT_VALUE = "3 - 0.5 * cos(2 * pi * gridvar:Z)"  # as bndry_xout in BOUT.inp
 # MMS run: a source that is nonzero at the walls, and a solution that
 # differs from the wall values
