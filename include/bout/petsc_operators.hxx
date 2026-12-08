@@ -343,16 +343,12 @@ private:
   /// The grid variable wall_node if the mesh of @p cell_number is
   /// unstructured, otherwise none.
   static std::optional<Field3D> readWallNode(const Field3D& cell_number);
-  const Field3D* wallNodePtr() const {
-    return wall_node.has_value() ? &wall_node.value() : nullptr;
-  }
 
   Field3D cell_number; ///< Stored cell numbers for interior/X-boundary cells.
   Field3D
       forward_cell_number; ///< Stored cell numbers for forward boundary virtual cells.
   Field3D
       backward_cell_number; ///< Stored cell numbers for backward boundary virtual cells.
-  std::optional<Field3D> wall_node; ///< wall_node of the grid (unstructured meshes).
   Region<Ind3D> evolving_region;    ///< Interior evolving cells.
   Region<Ind3D> xin_region;         ///< Inner radial X-boundary cells.
   Region<Ind3D> xout_region;        ///< Outer radial X-boundary cells.

@@ -352,12 +352,14 @@ PetscCellMapping::PetscCellMapping(const Field3D& cell_number,
                                    const Field3D& backward_cell_number, int total_cells,
                                    bool unstructured)
     : cell_number(cell_number), forward_cell_number(forward_cell_number),
-      backward_cell_number(backward_cell_number), wall_node(readWallNode(cell_number)),
-      evolving_region(create_region(cell_number, wallNodePtr())),
-      xin_region(create_region_xin(cell_number, wallNodePtr())),
-      xout_region(create_region_xout(cell_number, wallNodePtr())),
+      backward_cell_number(backward_cell_number),
       yup_region(create_region(forward_cell_number)),
       ydown_region(create_region(backward_cell_number)) {
+  const auto wall_node = readWallNode(cell_number);
+  const Field3D* walls = wall_node.has_value() ? &wall_node.value() : nullptr;
+  evolving_region = create_region(cell_number, walls);
+  xin_region = create_region_xin(cell_number, walls);
+  xout_region = create_region_xout(cell_number, walls);
   no_inodes = unstructured;
   std::vector<int> local_indices;
   const auto push_region = [&](const Region<Ind3D>& region, const Field3D& values) {
