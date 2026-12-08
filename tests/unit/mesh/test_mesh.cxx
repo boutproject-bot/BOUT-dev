@@ -369,3 +369,27 @@ TEST_F(MeshTest, MsgLen) {
 
   EXPECT_EQ(len, (2 * (nx * ny * nz)) + (2 * (nx * ny)));
 }
+
+TEST_F(MeshTest, IsUnstructured) {
+  // No grid source: structured
+  EXPECT_FALSE(localmesh.isUnstructured());
+
+  localmesh.setGridDataSource(new FakeGridDataSource({{"unstructured", 1}}));
+  EXPECT_TRUE(localmesh.isUnstructured());
+}
+
+TEST_F(MeshTest, IsNotUnstructured) {
+  localmesh.setGridDataSource(new FakeGridDataSource({{"unstructured", 0}}));
+  EXPECT_FALSE(localmesh.isUnstructured());
+}
+
+TEST_F(MeshTest, IsNotUnstructuredWithoutFlag) {
+  localmesh.setGridDataSource(new FakeGridDataSource());
+  EXPECT_FALSE(localmesh.isUnstructured());
+}
+
+TEST_F(MeshTest, IsNotUnstructuredWithOperatorDataOnly) {
+  // Only the flag marks an unstructured grid
+  localmesh.setGridDataSource(new FakeGridDataSource({{"dagp_us_div_weights", 1.0}}));
+  EXPECT_FALSE(localmesh.isUnstructured());
+}

@@ -94,7 +94,13 @@ public:
     coords_map[location] = std::move(coords);
   }
 
-  void setGridDataSource(GridDataSource* source_in) { source = source_in; }
+  void setGridDataSource(GridDataSource* source_in) {
+    source = source_in;
+    // Read the flags of the new source (Mesh::isUnstructured and
+    // Mesh::wallPlacement cache them)
+    is_unstructured.reset();
+    wall_placement.reset();
+  }
 
   // Use this if the FakeMesh needs x- and y-boundaries
   void createBoundaries() {
@@ -184,7 +190,11 @@ public:
   }
   std::vector<std::shared_ptr<bout::boundary::BoundaryRegionFCI>>
   getBoundariesPar(BoundaryParType UNUSED(type)) const override {
-    return std::vector<std::shared_ptr<bout::boundary::BoundaryRegionFCI>>();
+    return par_boundaries;
+  }
+  void addBoundaryPar(std::shared_ptr<bout::boundary::BoundaryRegionFCI> bndry,
+                      BoundaryParType UNUSED(type)) override {
+    par_boundaries.push_back(std::move(bndry));
   }
   BoutReal GlobalX(int jx) const override { return jx; }
   BoutReal GlobalY(int jy) const override { return jy; }
@@ -274,6 +284,7 @@ public:
 
 private:
   std::vector<std::shared_ptr<BoundaryRegionBase>> boundaries;
+  std::vector<std::shared_ptr<bout::boundary::BoundaryRegionFCI>> par_boundaries;
 };
 
 /// FakeGridDataSource provides a non-null GridDataSource* source to use with FakeMesh, to

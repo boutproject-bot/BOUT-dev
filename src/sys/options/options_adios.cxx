@@ -375,7 +375,11 @@ void writeGroup(const Options& options, bout::ADIOSStream& stream,
         // Note: ADIOS2 uses '/' to as a group separator; BOUT++ uses ':'
         const std::string varname =
             groupname.empty() ? name : fmt::format("{}/{}", groupname, name);
-        bout::utils::visit(ADIOSPutVarVisitor(varname, stream), child.value);
+        // Values that are not loaded yet (lazy reading) are read in full
+        const Options::ValueType loaded =
+            child.is_loaded() ? Options::ValueType{} : child.getLoadedValue();
+        bout::utils::visit(ADIOSPutVarVisitor(varname, stream),
+                           child.is_loaded() ? child.value : loaded);
 
         // Write attributes
         if (BoutComm::rank() == 0) {

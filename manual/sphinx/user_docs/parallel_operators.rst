@@ -273,6 +273,51 @@ In practice:
 - Use this page when you need the PETSc/FCI operator construction explicitly
 
 
+Boundary fluxes, K2 and the operator cache
+------------------------------------------
+
+``Parallel::Div_par_K_Grad_par(K, f, bndry_flux)`` and the assembled
+``Div_par_Grad_par`` evaluate the half-step fluxes on each leg. A leg that
+ends on a parallel boundary appears in only one of the two half-operators. On
+unstructured meshes it is weighted 2 there, so that the full flux through the
+boundary face enters; on structured meshes all legs have weight 1, and half
+of the boundary flux enters. ``Div_par_K_Grad_par`` with
+``bndry_flux = false`` (the default is ``true``) sets this flux to zero
+instead (for models whose sheath boundary condition removes it separately);
+``Div_par_Grad_par`` always includes it.
+
+If the grid file contains the matrices ``k2_forward_*`` and
+``k2_backward_*`` (written by zoidberg, by default for unstructured grids
+whose unknowns are the dual-cell centroids),
+``Parallel::Div_minus_k2`` and ``Div_plus_k2`` hold a flux-reconstructed
+conservative divergence, used instead of ``Div_minus`` / ``Div_plus`` by
+``Div_par_K_Grad_par_k2`` (``hasK2()``). They
+are read only on first use, by the first call of ``hasK2()`` or of a K2
+operator (e.g. ``conduction_method = PetscOperatorK2``), so that runs that do
+not use them never read or assemble them; their consistency with the grid is
+checked then. They need the grid variables ``k2_version``, ``dy`` and
+``g_22`` (zoidberg writes them); a grid without one of them stops with an
+error that names it. This first use is collective and must happen on all
+processors, as every operator application. A failed load is remembered: later
+calls throw the same error without reading the matrices again, and
+``Div_minus_k2`` / ``Div_plus_k2`` stay unset. ``hasK2()`` is not thread-safe
+(call it outside OpenMP regions), and the ``PetscOperators`` that produced a
+``Parallel`` must outlive its first K2 use.
+
+``PetscOperators::Cache::get(mesh)`` and ``Cache::getParallel(mesh)`` assemble
+the operators of a mesh once and return shared pointers. The entries are
+released when the mesh is destroyed and in ``BoutFinalise`` before
+``PetscFinalize``; a caller must not keep its own copy beyond that.
+
+On unstructured grids whose grid file has ``dagp_us_volume`` the cell volume
+is ``dy * dagp_us_volume`` (the
+poloidal dual-cell area from the grid file, times R on cylindrical grids)
+instead of ``J dx dy dz``. The
+precomputed interpolation (``computeYup`` / ``computeYdown``) sets the
+parallel slices to 0 at points without an interior leg; the parallel
+boundary conditions then set these points.
+
+
 Performance and limitations
 ---------------------------
 

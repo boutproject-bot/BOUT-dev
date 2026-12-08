@@ -1,9 +1,12 @@
 #include "bout/assert.hxx"
 #include "bout/parallel_boundary_op.hxx"
 #include <bout/boundary_factory.hxx>
+#include <bout/boundary_region.hxx>
 #include <bout/boundary_region_iter.hxx>
 #include <bout/boundary_standard.hxx>
+#include <bout/field3d.hxx>
 #include <bout/globals.hxx>
+#include <bout/mesh.hxx>
 #include <bout/options.hxx>
 #include <bout/utils.hxx>
 
@@ -25,6 +28,7 @@ BoundaryFactory::BoundaryFactory() {
   add(new BoundaryDirichlet_O3(), "dirichlet_o3");
   add(new BoundaryDirichlet_O4(), "dirichlet_o4");
   add(new BoundaryDirichlet_4thOrder(), "dirichlet_4thorder");
+  add(new BoundaryDirichletNode(), "dirichlet_node"); // Unstructured FCI walls
 
   add(new BoundaryNeumann(), "neumann");       // Default
   add(new BoundaryNeumann_O1(), "neumann_o1"); // Old implementation in v3
@@ -237,6 +241,31 @@ BoundaryFactory::create(const char* name,
   return create(string(name), region);
 }
 
+namespace {
+/// The wall regions of an unstructured mesh (BoundaryRegionNodes, see
+/// Mesh::createWallBoundaries) hold Dirichlet wall nodes, which only
+/// dirichlet_node sets correctly: the other x boundary conditions use the
+/// index neighbours, which are not geometric neighbours on an unstructured
+/// mesh. The x guard cells of unstructured meshes are padding.
+BoundaryOpBase* checkWallNodes(const string& varname, const string& set,
+                               const std::shared_ptr<BoundaryRegionBase>& region,
+                               BoundaryOpBase* op) {
+  if ((region->location != BNDRY_XIN && region->location != BNDRY_XOUT)
+      || dynamic_cast<BoundaryDirichletNode*>(op) != nullptr
+      || dynamic_cast<const BoundaryRegionNodes*>(region.get()) == nullptr) {
+    return op;
+  }
+  delete op;
+  throw BoutException(
+      "Boundary condition '{:s}' of '{:s}' on the {:s} region: this region of "
+      "the unstructured grid holds Dirichlet wall nodes, which only "
+      "'dirichlet_node(value)' sets correctly. Set bndry_{:s} = "
+      "dirichlet_node(...) for '{:s}'.",
+      set, varname, region->label, region->location == BNDRY_XIN ? "xin" : "xout",
+      varname);
+}
+} // namespace
+
 BoundaryOpBase*
 BoundaryFactory::createFromOptions(const string& varname,
                                    const std::shared_ptr<BoundaryRegionBase>& region) {
@@ -336,7 +365,7 @@ BoundaryFactory::createFromOptions(const string& varname,
   for (const auto& side : sides) {
     if (varOpts->isSet(prefix + side)) {
       varOpts->get(prefix + side, set, "");
-      return create(set, region);
+      return checkWallNodes(varname, set, region, create(set, region));
     }
   }
 
@@ -348,7 +377,7 @@ BoundaryFactory::createFromOptions(const string& varname,
     if (varOpts->isSet(prefix + side)) {
       varOpts->get(prefix + side, set,
                    region->isParallel ? "parallel_dirichlet_o2" : "dirichlet");
-      return create(set, region);
+      return checkWallNodes(varname, set, region, create(set, region));
     }
   }
 
@@ -359,7 +388,7 @@ BoundaryFactory::createFromOptions(const string& varname,
   } else {
     varOpts->get(prefix + "all", set, "dirichlet");
   }
-  return create(set, region);
+  return checkWallNodes(varname, set, region, create(set, region));
   // Defaults to Dirichlet conditions, to prevent undefined boundary
   // values. If a user want to override, specify "none" or "null"
 }

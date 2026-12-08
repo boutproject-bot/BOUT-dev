@@ -28,6 +28,7 @@
 #include <set>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -56,6 +57,9 @@ Options Options::copy() const {
   result.full_name = full_name;
   result.is_section = is_section;
   result.value_used = value_used;
+  result.lazyLoad = lazyLoad;
+  result.lazyLoad1D = lazyLoad1D;
+  result.lazy_shape = lazy_shape;
 
   // Recursively copy children
   for (const auto& child_it : children) {
@@ -70,7 +74,8 @@ Options::Options(Options&& other) noexcept
     : value(std::move(other.value)), attributes(std::move(other.attributes)),
       parent_instance(other.parent_instance), full_name(std::move(other.full_name)),
       is_section(other.is_section), children(std::move(other.children)),
-      value_used(other.value_used) {
+      value_used(other.value_used), lazyLoad(std::move(other.lazyLoad)),
+      lazyLoad1D(std::move(other.lazyLoad1D)), lazy_shape(std::move(other.lazy_shape)) {
 
   // Ensure that this is the parent of all children,
   // otherwise will point to the original Options instance
@@ -240,6 +245,9 @@ Options& Options::operator=(const Options& other) {
   is_section = other.is_section;
   children = other.children;
   value_used = other.value_used;
+  lazyLoad = other.lazyLoad;
+  lazyLoad1D = other.lazyLoad1D;
+  lazy_shape = other.lazy_shape;
 
   // Ensure that this is the parent of all children,
   // otherwise will point to the original Options instance
@@ -261,6 +269,9 @@ Options& Options::operator=(Options&& other) noexcept {
   is_section = other.is_section;
   children = std::move(other.children);
   value_used = other.value_used;
+  lazyLoad = std::move(other.lazyLoad);
+  lazyLoad1D = std::move(other.lazyLoad1D);
+  lazy_shape = std::move(other.lazy_shape);
 
   size_t len = other.full_name.size();
   std::string new_prefix = full_name;
@@ -875,12 +886,15 @@ T as_amt(const Options& self, const T& similar_to) {
     throw BoutException(_f("Option {:s} has no value"), self.str());
   }
 
+  // Values that are not loaded yet are read in full
+  const Options::ValueType loaded =
+      self.is_loaded() ? Options::ValueType{} : self.getLoadedValue();
   const T result = bout::utils::visit(
       ConvertContainer<T>{
           fmt::format(_f("Value for option {:s} cannot be converted to an {}"),
                       self.str(), bout::utils::typeName<T>()),
           similar_to},
-      self.value);
+      self.is_loaded() ? self.value : loaded);
 
   printNameValueSourceLine(self, bout::utils::typeName<T>());
 
@@ -1099,6 +1113,92 @@ std::vector<int> Options::getShape() const {
   }
   return lazy_shape;
 }
+
+Options::ValueType Options::getLoadedValue() const {
+  if (is_loaded()) {
+    return value;
+  }
+  if (lazyLoad1D != nullptr) {
+    // Read straight into the Array, so that only one copy of the data exists
+    const int size = lazy_shape.at(0);
+    value_used = true;
+    if (bout::utils::holds_alternative<Array<int>>(value)) {
+      Array<int> result(size);
+      if (size > 0) {
+        lazyLoad1D->read_int(0, size, result.begin());
+      }
+      return result;
+    }
+    Array<BoutReal> result(size);
+    if (size > 0) {
+      lazyLoad1D->read_real(0, size, result.begin());
+    }
+    return result;
+  }
+  if (lazy_shape.size() != 3) {
+    throw BoutException("Option {:s}: cannot load data of shape {}", full_name,
+                        lazy_shape);
+  }
+  const auto tensor =
+      doLazyLoad(0, lazy_shape[0] - 1, 0, lazy_shape[1] - 1, 0, lazy_shape[2] - 1);
+  if (bout::utils::holds_alternative<Tensor<int>>(value)) {
+    // Integer data, read as BoutReal
+    Tensor<int> result(lazy_shape[0], lazy_shape[1], lazy_shape[2]);
+    std::transform(std::begin(tensor), std::end(tensor), std::begin(result),
+                   [](BoutReal x) { return static_cast<int>(std::lround(x)); });
+    return result;
+  }
+  return tensor;
+}
+
+template <typename T>
+std::vector<T> Options::getRange(int start, int count) const {
+  static_assert(std::is_same_v<T, int> or std::is_same_v<T, BoutReal>,
+                "Options::getRange is only for int and BoutReal");
+  if (is_section) {
+    throw BoutException(_f("Option {:s} has no value"), full_name);
+  }
+  const std::vector<int> shape = getShape();
+  const bool is_array = bout::utils::holds_alternative<Array<int>>(value)
+                        or bout::utils::holds_alternative<Array<BoutReal>>(value);
+  if (not is_array or shape.size() != 1) {
+    throw BoutException("Option {:s} is not a 1D array", full_name);
+  }
+  // count > shape[0] - start, rather than start + count > shape[0]: no int overflow
+  if (start < 0 or count < 0 or count > shape[0] - start) {
+    throw BoutException(
+        "Range of {:d} values from {:d} is outside option {:s} of size {:d}", count,
+        start, full_name, shape[0]);
+  }
+  value_used = true;
+
+  std::vector<T> result(count);
+  if (count == 0) {
+    return result;
+  }
+  if (lazyLoad1D != nullptr) {
+    if constexpr (std::is_same_v<T, int>) {
+      lazyLoad1D->read_int(start, count, result.data());
+    } else {
+      lazyLoad1D->read_real(start, count, result.data());
+    }
+    return result;
+  }
+  bout::utils::visit(
+      [&](const auto& stored) {
+        using Stored = std::decay_t<decltype(stored)>;
+        if constexpr (std::is_same_v<Stored, Array<int>>
+                      or std::is_same_v<Stored, Array<BoutReal>>) {
+          std::transform(std::begin(stored) + start, std::begin(stored) + start + count,
+                         result.begin(), [](auto x) { return static_cast<T>(x); });
+        }
+      },
+      value);
+  return result;
+}
+
+template std::vector<int> Options::getRange<int>(int start, int count) const;
+template std::vector<BoutReal> Options::getRange<BoutReal>(int start, int count) const;
 
 void Options::recursively_update_names(size_t len, const std::string& new_prefix) {
   full_name.replace(0, len, new_prefix);

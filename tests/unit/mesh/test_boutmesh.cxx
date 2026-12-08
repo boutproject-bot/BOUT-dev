@@ -39,6 +39,7 @@ public:
   using BoutMesh::getConnectionInfo;
   using BoutMesh::PROC_NUM;
   using BoutMesh::set_connection;
+  using BoutMesh::setDerivedGridSizes;
   using BoutMesh::setShiftAngle;
   using BoutMesh::setXDecompositionIndices;
   using BoutMesh::setYDecompositionIndices;
@@ -47,6 +48,7 @@ public:
   using BoutMesh::XPROC;
   using BoutMesh::YDecompositionIndices;
   using BoutMesh::YPROC;
+  void setGridDataSource(GridDataSource* source_in) { source = source_in; }
 };
 
 /// Minimal parameters need to construct a grid useful for testing
@@ -247,6 +249,34 @@ TEST_F(BoutMeshTest, SingleCoreDecomposition) {
   EXPECT_NO_THROW(mesh.load());
   delete bout::globals::mpi;
   bout::globals::mpi = nullptr;
+}
+
+// Unstructured grids store the nodes of each plane along x: a grid with
+// nz != 1 is refused at load, with a message that names nz. The same sizes
+// on a structured grid load
+TEST_F(BoutMeshTest, UnstructuredNzRefused) {
+  for (const int unstructured : {1, 0}) {
+    Options options{};
+    options["ny"] = 1;
+    options["nx"] = 4;
+    options["nz"] = 2;
+    options["MXG"] = 1;
+    options["MYG"] = 0;
+    options["unstructured"] = unstructured;
+    options["wall_layout"] = 1;
+
+    bout::globals::mpi = new MpiWrapper();
+    BoutMesh mesh{new GridFromOptions{&options}, &options};
+    if (unstructured != 0) {
+      EXPECT_THAT([&]() { mesh.load(); },
+                  ::testing::ThrowsMessage<BoutException>(::testing::HasSubstr(
+                      "unstructured grids must have nz = 1 (found nz = 2)")));
+    } else {
+      EXPECT_NO_THROW(mesh.load());
+    }
+    delete bout::globals::mpi;
+    bout::globals::mpi = nullptr;
+  }
 }
 
 struct SetYDecompositionTestParameters {
@@ -523,6 +553,52 @@ TEST_F(BoutMeshTest, ChooseProcessorSplitNYPE) {
 
   EXPECT_EQ(mesh.getNXPE(), 2);
   EXPECT_EQ(mesh.getNYPE(), 4);
+}
+
+// Unstructured grids (unstructured = 1) have no extra limit on NXPE: the
+// same check as structured grids (MXG nodes per processor)
+TEST_F(BoutMeshTest, UnstructuredNXPETooLarge) {
+  WithQuietOutput info{output_info};
+  Options options{{"NXPE", 4}};
+
+  BoutMeshExposer mesh(26, 8, 1, 5, 1, 8);
+  mesh.setGridDataSource(new FakeGridDataSource({{"unstructured", 1}}));
+  mesh.chooseProcessorSplit(options);
+  mesh.setDerivedGridSizes();
+
+  EXPECT_THAT([&]() { mesh.topology(); },
+              ::testing::ThrowsMessage<BoutException>(
+                  ::testing::HasSubstr("Grid X size must be >= guard cell size")));
+}
+
+TEST_F(BoutMeshTest, StructuredNXPETooLarge) {
+  WithQuietOutput info{output_info};
+  Options options{{"NXPE", 4}};
+
+  BoutMeshExposer mesh(26, 8, 1, 5, 1, 8);
+  mesh.chooseProcessorSplit(options);
+  mesh.setDerivedGridSizes();
+
+  EXPECT_THAT([&]() { mesh.topology(); },
+              ::testing::ThrowsMessage<BoutException>(
+                  ::testing::HasSubstr("Grid X size must be >= guard cell size")));
+}
+
+TEST_F(BoutMeshTest, FindProcessorSplitUnstructured) {
+  WithQuietOutput info{output_info};
+  WithQuietOutput progress{output_progress};
+
+  // Structured: NXPE = 4 is nearest to the ideal value (4)
+  BoutMeshExposer structured(26, 8, 1, 5, 1, 8);
+  structured.findProcessorSplit();
+  EXPECT_EQ(structured.getNXPE(), 4);
+
+  // Unstructured: the same split (no extra limit)
+  BoutMeshExposer mesh(26, 8, 1, 5, 1, 8);
+  mesh.setGridDataSource(new FakeGridDataSource({{"unstructured", 1}}));
+  mesh.findProcessorSplit();
+  EXPECT_EQ(mesh.getNXPE(), 4);
+  EXPECT_EQ(mesh.getNYPE(), 2);
 }
 
 struct FindProcessorParameters {

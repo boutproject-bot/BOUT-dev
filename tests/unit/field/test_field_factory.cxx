@@ -22,6 +22,8 @@
 #include "fake_mesh_fixture.hxx"
 #include "test_tmpfiles.hxx"
 
+#include <cstdlib>
+#include <iostream>
 #include <memory>
 #include <string>
 
@@ -1111,4 +1113,47 @@ TEST_F(FieldFactoryFieldVariableTest, MissingVariable) {
     dynamic_cast<FakeMesh*>(mesh)->setGridDataSource(new GridFile{filename});
     EXPECT_THROW((FieldFactory{mesh, &options}), BoutException);
   }
+}
+
+// Expressions in the index coordinates x or z stop on unstructured meshes,
+// unless input:allow_index_coordinates = true. Whether the mesh is
+// unstructured is checked once per process (on the first mesh that
+// evaluates x or z), so each case runs in a new process: a death test in the
+// "threadsafe" style, which re-executes the test binary.
+using FieldFactoryIndexCoordinatesDeathTest = FakeMeshFixture;
+
+namespace {
+/// Evaluate an expression in x on the global mesh, with grid integer
+/// unstructured = @p unstructured; exit with 1 if it throws, 0 otherwise
+[[noreturn]] void createInX(int unstructured, bool allow_index_coordinates) {
+  dynamic_cast<FakeMesh*>(mesh)->setGridDataSource(
+      new FakeGridDataSource({{"unstructured", unstructured}}));
+  Options::root()["input"]["allow_index_coordinates"] = allow_index_coordinates;
+  Options options;
+  options["input"]["transform_from_field_aligned"] = false;
+  const FieldFactory factory{mesh, &options};
+  try {
+    factory.create3D("x + 1");
+  } catch (const BoutException& error) {
+    std::cerr << error.what() << "\n";
+    std::exit(1);
+  }
+  std::exit(0);
+}
+} // namespace
+
+TEST_F(FieldFactoryIndexCoordinatesDeathTest, UnstructuredThrows) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(createInX(1, false), ::testing::ExitedWithCode(1),
+              "index coordinate x or z on an unstructured mesh");
+}
+
+TEST_F(FieldFactoryIndexCoordinatesDeathTest, UnstructuredAllowed) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(createInX(1, true), ::testing::ExitedWithCode(0), "");
+}
+
+TEST_F(FieldFactoryIndexCoordinatesDeathTest, Structured) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(createInX(0, false), ::testing::ExitedWithCode(0), "");
 }

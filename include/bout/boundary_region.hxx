@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 class BoundaryRegion;
 class Mesh;
@@ -153,6 +154,27 @@ public:
 
 private:
   int xs, xe;
+};
+
+/// Boundary cells inside the domain, listed by (x, y) index: the Dirichlet
+/// wall nodes of an unstructured mesh with wall_layout = 1 (see
+/// Mesh::createWallBoundaries). The boundary is at the cells themselves, so
+/// bx = by = 0 and width = 1; only dirichlet_node sets them correctly.
+class BoundaryRegionNodes : public BoundaryRegion {
+public:
+  BoundaryRegionNodes(std::string name, BndryLoc loc,
+                      std::vector<std::pair<int, int>> nodes, Mesh* passmesh = nullptr);
+
+  void first() override;
+  void next() override;
+  void next1d() override;
+  void nextX() override;
+  void nextY() override;
+  bool isDone() override;
+
+private:
+  std::vector<std::pair<int, int>> nodes;
+  std::size_t pos{0};
 };
 
 #endif // BOUT_BNDRY_REGION_H

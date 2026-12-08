@@ -505,6 +505,18 @@ int BoutMesh::load() {
 
   output_info << _("\tGrid size: ") << nx << " x " << ny << " x " << nz << endl;
 
+  // Refuse unstructured grids without wall_layout = 1 before the processor
+  // split and topology: older grids (wall nodes in the x guard cells, large
+  // MXG) can otherwise fail there first on several ranks, with an error that
+  // does not mention wall_layout. Structured meshes are not affected.
+  checkWallLayout();
+  // Likewise refuse a wall_placement other than 0 or 1 (unstructured grids)
+  wallPlacement();
+  // Unstructured grids store the nodes of each poloidal plane along x
+  if (isUnstructured() and nz != 1) {
+    throw BoutException("unstructured grids must have nz = 1 (found nz = {:d})", nz);
+  }
+
   // Get guard cell sizes
   // Try to read from grid file first, then if not found
   // get from options
@@ -625,6 +637,15 @@ int BoutMesh::load() {
   createXBoundaries();
   createYBoundaries();
 
+  output_info << _("Constructing default regions") << endl;
+  createDefaultRegions();
+
+  // Add boundary regions
+  addBoundaryRegions();
+
+  // Dirichlet wall nodes inside the x range of unstructured meshes
+  createWallBoundaries();
+
   auto possible_boundaries = getPossibleBoundaries();
   if (possible_boundaries.empty()) {
     output_info.write(_("No boundary regions; domain is periodic\n"));
@@ -644,12 +665,6 @@ int BoutMesh::load() {
   } else {
     output_info << _("No boundary regions in this processor") << endl;
   }
-
-  output_info << _("Constructing default regions") << endl;
-  createDefaultRegions();
-
-  // Add boundary regions
-  addBoundaryRegions();
 
   // Initialize default coordinates
   getCoordinates();
@@ -1187,6 +1202,12 @@ std::set<std::string> BoutMesh::getPossibleBoundaries() const {
   for (const auto& y_index :
        {0, jyseps1_1, jyseps1_2, ny_inner - 1, ny_inner, jyseps2_1, jyseps2_2, ny - 1}) {
     get_boundaries_on_different_rank(0, YPROC(y_index));
+  }
+
+  // Wall regions inside the x range (Mesh::createWallBoundaries): possible on
+  // every rank, whether or not it holds wall nodes
+  if (is_unstructured.value_or(false)) {
+    all_boundaries.insert({"wall_in", "wall_out"});
   }
 
   return all_boundaries;
@@ -3439,6 +3460,10 @@ void BoutMesh::outputVars(Options& output_options) {
   output_options["jyseps2_1"].force(jyseps2_1, "BoutMesh");
   output_options["jyseps2_2"].force(jyseps2_2, "BoutMesh");
   output_options["ny_inner"].force(ny_inner, "BoutMesh");
+  if (isUnstructured()) {
+    // Checked when restarting (Mesh::checkRestartWallPlacement)
+    output_options["wall_placement"].force(wallPlacement(), "BoutMesh");
+  }
 
   getCoordinates()->outputVars(output_options);
 

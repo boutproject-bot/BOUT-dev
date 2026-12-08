@@ -178,6 +178,16 @@ public:
   int get(Array<int>& var, const std::string& name);
   int get(Array<BoutReal>& var, const std::string& name);
 
+  /// Get \p len values of a 1D array from the input source, starting at
+  /// index \p offset. Grid files read only these values
+  ///
+  /// @returns zero if successful, non-zero on failure. If the range is not inside
+  /// the array (also if the variable is not a 1D array), std::vector<int> throws
+  /// BoutException and std::vector<BoutReal> prints a warning and returns non-zero.
+  /// Both throw BoutException for an empty range of a variable that is not a 1D array
+  int get(std::vector<int>& var, const std::string& name, int len, int offset = 0);
+  int get(std::vector<BoutReal>& var, const std::string& name, int len, int offset = 0);
+
   /// Get a Field2D from the input source
   /// including communicating guard cells
   ///
@@ -251,6 +261,49 @@ public:
 
   /// Wrapper for GridDataSource::hasVar
   bool sourceHasVar(const std::string& name);
+
+  /// Wrapper for GridDataSource::getShape: the shape of a variable in the
+  /// input source, without reading it. Empty if not found or not known
+  std::vector<int> sourceVarShape(const std::string& name);
+
+  /// Is this an unstructured FCI mesh?
+  ///
+  /// Unstructured meshes store the nodes of each poloidal plane along x,
+  /// with nz = 1 (see zoidberg.unstructured). They are marked by the grid
+  /// integer `unstructured`.
+  bool isUnstructured();
+
+  /// Layout of the Dirichlet wall nodes of an unstructured mesh: the grid
+  /// integer `wall_layout`, which must be 1: the wall nodes are inside the
+  /// x range (xstart..xend), marked by the grid variable `wall_node` (0
+  /// evolving node, 1 inner wall, 2 outer wall). Throws on unstructured
+  /// grids without `wall_layout = 1` (grids written by older zoidberg
+  /// versions, with the wall nodes in the x guard cells, are refused).
+  /// Does nothing on other meshes, which have no wall nodes inside the x range.
+  void checkWallLayout();
+
+  /// Placement of the Dirichlet wall nodes of an unstructured mesh along x:
+  /// the grid integer `wall_placement`, 0 (walls at the two x ends, or no
+  /// node moved; also if the grid has no `wall_placement`) or 1 (walls spread
+  /// along x by zoidberg). The two differ only in the x positions of the
+  /// nodes, so x-indexed restart files of one do not fit the other (see
+  /// checkRestartWallPlacement). Throws on other values. Returns 0 on other
+  /// meshes.
+  int wallPlacement();
+
+  /// Refuses a restart file (\p restart: its contents) whose
+  /// `wall_placement` differs from wallPlacement() (absent = 0): its fields
+  /// would be read in another x order of the nodes
+  void checkRestartWallPlacement(const Options& restart);
+
+  /// Create the 3D regions of the Dirichlet wall nodes of an unstructured
+  /// mesh: RGN_WALL_NODES (`wall_node` > 0), RGN_EVOLVING (RGN_NOBNDRY
+  /// without the wall nodes) and the boundary regions "wall_in" (location
+  /// BNDRY_XIN) and "wall_out" (BNDRY_XOUT) of the wall nodes on this
+  /// processor, which `bndry_xin`/`bndry_xout` = dirichlet_node(...) set.
+  /// Refuses grids without `wall_layout = 1` (see checkWallLayout()). Does
+  /// nothing on other meshes. Needs the default regions.
+  void createWallBoundaries();
 
   /// Wrapper for GridDataSource::hasXBoundaryGuards
   bool sourceHasXBoundaryGuards();
@@ -796,6 +849,12 @@ public:
 protected:
   /// Source for grid data
   GridDataSource* source{nullptr};
+
+  /// Cached result of isUnstructured() (set once a source exists)
+  std::optional<bool> is_unstructured;
+
+  /// Cached result of wallPlacement() (set once a source exists)
+  std::optional<int> wall_placement;
 
   /// Coordinate systems at different CELL_LOCs
   std::map<CELL_LOC, std::shared_ptr<Coordinates>> coords_map;

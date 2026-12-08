@@ -37,6 +37,13 @@ GridFile::GridFile(std::string gridfilename)
  */
 bool GridFile::hasVar(const std::string& name) const { return data.isSet(name); }
 
+std::vector<int> GridFile::getShape(const std::string& name) const {
+  if (not data.isSet(name)) {
+    return {};
+  }
+  return data[name].getShape();
+}
+
 /*!
  * Read a string from file. If the string is not
  * found, then string is set to "" and false is returned.
@@ -491,21 +498,12 @@ bool GridFile::get([[maybe_unused]] Mesh* m, [[maybe_unused]] std::vector<int>& 
     return false;
   }
 
-  const auto full_var = data[name].as<Array<int>>();
-
-  // Check size
-  if (full_var.size() < len + offset) {
+  if (not isInRange(name, len, offset)) {
     throw BoutException("{} has length {}. Expected {} elements + {} offset", name,
-                        full_var.size(), len, offset);
+                        arraySize(name), len, offset);
   }
-
-  // Ensure that output variable has the correct size
-  var.resize(len);
-
-  const auto* it = std::begin(full_var);
-  std::advance(it, offset);
-  std::copy_n(it, len, std::begin(var));
-
+  // Arrays read lazily are read only in this range
+  var = data[name].getRange<int>(offset, len);
   return true;
 }
 
@@ -516,12 +514,27 @@ bool GridFile::get(Mesh* UNUSED(m), std::vector<BoutReal>& var, const std::strin
     return false;
   }
 
-  const auto full_var = data[name].as<Array<BoutReal>>();
-  const auto* it = std::begin(full_var);
-  std::advance(it, offset);
-  std::copy_n(it, len, std::begin(var));
-
+  // Not an error for the caller: the array may be shorter than the grid, and
+  // not be used (e.g. ShiftAngle without twist-shift). Report it as not found
+  if (not isInRange(name, len, offset)) {
+    output_warn.write("\tWARNING: {:s} has length {:d}. Expected {:d} elements + {:d} "
+                      "offset. Not read\n",
+                      name, arraySize(name), len, offset);
+    return false;
+  }
+  // Arrays read lazily are read only in this range
+  var = data[name].getRange<BoutReal>(offset, len);
   return true;
+}
+
+int GridFile::arraySize(const std::string& name) const {
+  const std::vector<int> shape = data[name].getShape();
+  return shape.size() == 1 ? shape[0] : 0;
+}
+
+bool GridFile::isInRange(const std::string& name, int len, int offset) const {
+  // len > size - offset, rather than size < len + offset: no integer overflow
+  return offset >= 0 and len >= 0 and len <= arraySize(name) - offset;
 }
 
 bool GridFile::hasXBoundaryGuards(Mesh* m) {

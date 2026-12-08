@@ -70,7 +70,11 @@ public:
     coords_map[location] = coords;
   }
 
-  void setGridDataSource(GridDataSource* source_in) { source = source_in; }
+  void setGridDataSource(GridDataSource* source_in) {
+    source = source_in;
+    // Read the flags of the new source (Mesh::isUnstructured caches them)
+    is_unstructured.reset();
+  }
 
   // Use this if the FakeParallelMesh needs x- and y-boundaries
   void createBoundaries() {

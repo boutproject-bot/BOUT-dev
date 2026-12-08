@@ -1,5 +1,6 @@
 #include "bout/assert.hxx"
 #include <bout/array.hxx>
+#include <bout/boundary_region.hxx>
 #include <bout/bout_types.hxx>
 #include <bout/boutcomm.hxx>
 #include <bout/boutexception.hxx>
@@ -18,6 +19,7 @@
 #include <bout/openmpwrap.hxx>
 #include <bout/options.hxx>
 #include <bout/output.hxx>
+#include <bout/petsc_operators.hxx>
 #include <bout/region.hxx>
 #include <bout/sys/gettext.hxx>
 #include <bout/sys/range.hxx>
@@ -26,7 +28,10 @@
 #include <bout/vector2d.hxx>
 #include <bout/vector3d.hxx>
 
+#include <fmt/format.h>
+
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <filesystem>
 #include <iterator>
@@ -146,7 +151,13 @@ Mesh::Mesh(GridDataSource* s, Options* opt)
   derivs_init(options); // in index_derivs.cxx for now
 }
 
-Mesh::~Mesh() { delete source; }
+Mesh::~Mesh() {
+#if BOUT_HAS_PETSC
+  // Cached PETSc operators refer to this mesh
+  PetscOperators::Cache::release(this);
+#endif
+  delete source;
+}
 
 /**************************************************************************
  * Functions for reading data from external sources
@@ -227,6 +238,20 @@ int Mesh::get(Array<BoutReal>& var, const std::string& name) {
     return 1;
   }
   return source->get(var, name) ? 0 : 1;
+}
+
+int Mesh::get(std::vector<int>& var, const std::string& name, int len, int offset) {
+  if (source == nullptr) {
+    return 1;
+  }
+  return source->get(this, var, name, len, offset) ? 0 : 1;
+}
+
+int Mesh::get(std::vector<BoutReal>& var, const std::string& name, int len, int offset) {
+  if (source == nullptr) {
+    return 1;
+  }
+  return source->get(this, var, name, len, offset) ? 0 : 1;
 }
 
 int Mesh::get(Field2D& var, const std::string& name, BoutReal def, bool communicate,
@@ -344,12 +369,141 @@ int Mesh::get(Vector3D& var, const std::string& name, BoutReal def, bool communi
 
 bool Mesh::isDataSourceGridFile() const { return source != nullptr and source->is_file; }
 
+bool Mesh::isUnstructured() {
+  if (!is_unstructured.has_value()) {
+    if (source == nullptr) {
+      return false;
+    }
+    int unstructured{0};
+    if (sourceHasVar("unstructured")) {
+      get(unstructured, "unstructured", 0);
+    }
+    is_unstructured = (unstructured != 0);
+  }
+  return *is_unstructured;
+}
+
+void Mesh::checkWallLayout() {
+  if (!isUnstructured()) {
+    return;
+  }
+  int layout{-1};
+  const bool has_layout = sourceHasVar("wall_layout");
+  if (has_layout) {
+    get(layout, "wall_layout", -1);
+  }
+  if (layout != 1) {
+    throw BoutException(
+        "unstructured grids must have wall_layout = 1; regenerate the grid with the "
+        "current zoidberg ({:s})",
+        has_layout ? fmt::format("found wall_layout = {:d}", layout)
+                   : std::string("wall_layout is missing"));
+  }
+}
+
+int Mesh::wallPlacement() {
+  if (!wall_placement.has_value()) {
+    if (source == nullptr) {
+      return 0;
+    }
+    int placement{0};
+    if (isUnstructured() and sourceHasVar("wall_placement")) {
+      get(placement, "wall_placement", 0);
+    }
+    if (placement != 0 and placement != 1) {
+      throw BoutException("unstructured grids must have wall_placement = 0 or 1 (or "
+                          "none); found wall_placement = {:d}",
+                          placement);
+    }
+    wall_placement = placement;
+  }
+  return *wall_placement;
+}
+
+void Mesh::checkRestartWallPlacement(const Options& restart) {
+  const bool has_placement = restart.isSet("wall_placement");
+  const int placement = has_placement ? restart["wall_placement"].as<int>() : 0;
+  if (placement != wallPlacement()) {
+    if (not has_placement) {
+      throw BoutException(
+          "The restart file has no wall_placement (written before BOUT++ saved it, "
+          "or by a tool that does not copy it; it counts as 0), the grid "
+          "wall_placement = {:d}: such a restart file fits only a grid with the walls "
+          "at the x ends. If it was written with this grid, add the integer "
+          "wall_placement = {:d} to the restart files",
+          wallPlacement(), wallPlacement());
+    }
+    throw BoutException(
+        "The restart file has wall_placement = {:d}, the grid wall_placement = {:d} "
+        "(0 if absent): the nodes of the grid are at other x positions than in the "
+        "run that wrote the restart file, so its fields do not fit the grid. Restart "
+        "with the grid the restart file was written with",
+        placement, wallPlacement());
+  }
+}
+
+void Mesh::createWallBoundaries() {
+  if (!isUnstructured()) {
+    return;
+  }
+  checkWallLayout();
+  if (!sourceHasVar("wall_node")) {
+    throw BoutException("The unstructured grid has no wall_node");
+  }
+  Field3D wall_node{this};
+  get(wall_node, "wall_node", -1.0, false);
+
+  Region<Ind3D>::RegionIndices walls;
+  std::array<std::vector<std::pair<int, int>>, 2> nodes; // inner, outer
+  BOUT_FOR_SERIAL(i, getRegion3D("RGN_NOBNDRY")) {
+    const int kind = ROUND(wall_node[i]);
+    if (kind != ROUND(wall_node(i.x(), i.y(), zstart))) {
+      throw BoutException("wall_node differs between z = {:d} and {:d} at ({:d}, {:d}): "
+                          "a node is a wall node at every z or at none",
+                          zstart, i.z(), i.x(), i.y());
+    }
+    if (kind < 0 or kind > 2) {
+      throw BoutException("wall_node = {:d} at ({:d}, {:d}, {:d}): expected 0, 1 or 2 "
+                          "inside the x range",
+                          kind, i.x(), i.y(), i.z());
+    }
+    if (kind == 0) {
+      continue;
+    }
+    walls.push_back(i);
+    if (i.z() == zstart) {
+      nodes[kind - 1].emplace_back(i.x(), i.y());
+    }
+  }
+  addRegion3D("RGN_WALL_NODES", Region<Ind3D>(walls));
+  addRegion3D("RGN_EVOLVING",
+              mask(getRegion3D("RGN_NOBNDRY"), getRegion3D("RGN_WALL_NODES")));
+
+  const std::array<std::pair<const char*, BndryLoc>, 2> sides{
+      {{"wall_in", BNDRY_XIN}, {"wall_out", BNDRY_XOUT}}};
+  for (std::size_t side = 0; side < sides.size(); ++side) {
+    if (!nodes[side].empty()) {
+      output_info.write(_f("\tWall boundary region {:s}: {:d} nodes\n"),
+                        sides[side].first, nodes[side].size());
+      addBoundary(std::make_shared<BoundaryRegionNodes>(
+          sides[side].first, sides[side].second, std::move(nodes[side]), this));
+    }
+  }
+}
+
 bool Mesh::sourceHasVar(const std::string& name) {
   TRACE("Mesh::sourceHasVar({:s})", name);
   if (source == nullptr) {
     return false;
   }
   return source->hasVar(name);
+}
+
+std::vector<int> Mesh::sourceVarShape(const std::string& name) {
+  if (source == nullptr) {
+    return {};
+  }
+  return source->getShape(name);
 }
 
 /// Wrapper for GridDataSource::hasXBoundaryGuards

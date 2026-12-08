@@ -15,6 +15,7 @@
 
 #include <map>
 #include <memory>
+#include <vector>
 
 namespace FV {
 /// Vorticity:
@@ -230,6 +231,72 @@ private:
   template <bool upwinding>
   BoutReal zflux(const Field3D& a, const Field3D& f, const Ind3D& i) const;
   static std::map<Mesh*, std::weak_ptr<Div_a_Grad_perp_FCI>> op_cache;
+};
+
+/// Div(a Grad_perp(f)) on unstructured FCI meshes (see Mesh::isUnstructured)
+///
+/// Node-centred finite volumes in the poloidal plane:
+/// result = Div * ((Value * a) .* (Grad * f)), where Grad and Value map cell
+/// values to quadrature points on the dual-cell faces, and Div sums the
+/// face fluxes and divides by the cell volume. The three sparse matrices are
+/// read from the grid file (zoidberg.unstructured) and applied with PETSc,
+/// which handles the domain decomposition. Requires PETSc.
+///
+/// Upwinding takes a from the side with the larger f at each face point, as
+/// the structured operator does, using an upwind reconstruction from the grid
+/// file (zoidberg writes the order-4 fit around the upwind node, evaluated at
+/// the face point; the structured operator uses the node value, which is
+/// inconsistent on irregular meshes). The flows are not face fluxes (faces are not
+/// aligned with x or z): flow_xlow and flow_zlow return the R and Z components
+/// of the cell-averaged flux vector -a grad_perp f, in normalised units.
+/// Upwinding and flows need the optional grid arrays dagp_us_left/right and
+/// dagp_us_flowR/flowZ (zoidberg writes them only with upwinding=True and
+/// flows=True); they are read on the first call that uses them, and such a
+/// call throws if the grid file has none.
+///
+/// The batch call apply() without upwinding reads each matrix once for up to
+/// four terms (own kernel on PETSc's CSR arrays); its results differ from
+/// those of operator() at round-off. operator() and upwinding use PETSc's
+/// MatMult.
+class Div_a_Grad_perp_FCI_unstructured {
+public:
+  Field3D operator()(const Field3D& a, const Field3D& f, Field3D& flow_xlow,
+                     Field3D& flow_zlow, bool upwinding) const;
+  Field3D operator()(const Field3D& a, const Field3D& f, bool upwinding) const;
+
+  /// One term Div(a Grad_perp(f)) of a batch call. a is held by value (a
+  /// copy shares the data), so it may be built from a temporary; f points to
+  /// a field of the caller that outlives the call. The data of f must not
+  /// change between building the term and the call: the call reads f then
+  struct Term {
+    Field3D a;
+    const Field3D* f;
+  };
+
+  /// Several terms in one call: the same results as one operator() call per
+  /// term (at round-off, see above), in the order of @p terms. Terms whose f
+  /// points to the same object share the gradient of f. Every rank must pass
+  /// the same sequence of terms.
+  /// @param[out] flow_x, flow_z  Flows of each term (see operator()), or
+  ///                             nullptr (both) for none
+  std::vector<Field3D> apply(const std::vector<Term>& terms, std::vector<Field3D>* flow_x,
+                             std::vector<Field3D>* flow_z, bool upwinding) const;
+
+  /// @param single_pass  false: the batch call makes the PETSc calls of
+  ///                      operator() for each term (bitwise the same
+  ///                      results; for tests)
+  Div_a_Grad_perp_FCI_unstructured(Mesh* mesh, BoutReal rho_s0,
+                                   bool single_pass = true);
+  ~Div_a_Grad_perp_FCI_unstructured();
+
+  /// The operator of @p mesh, made once per mesh
+  static std::shared_ptr<Div_a_Grad_perp_FCI_unstructured> create(Mesh* mesh,
+                                                                  BoutReal rho_s0);
+
+private:
+  static std::map<Mesh*, std::weak_ptr<Div_a_Grad_perp_FCI_unstructured>> op_cache;
+  struct Impl;
+  std::unique_ptr<Impl> impl;
 };
 
 } // namespace FV

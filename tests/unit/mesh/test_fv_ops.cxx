@@ -291,3 +291,11 @@ TYPED_TEST(FVVHeatingTest, UniformVelocityHasNoPeriodicHeating) {
 }
 
 } // namespace
+
+TEST_F(FVOpsTest, Div_a_Grad_perp_FCI_unstructured_missing_data) {
+  // Without PETSc this throws because PETSc is required; with PETSc it throws
+  // because the operator data are missing
+  static_cast<FakeMesh*>(bout::globals::mesh)
+      ->setGridDataSource(new FakeGridDataSource({{"unstructured", 1}}));
+  EXPECT_THROW(FV::Div_a_Grad_perp_FCI_unstructured::create(mesh, 1), BoutException);
+}
