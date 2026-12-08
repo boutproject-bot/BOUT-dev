@@ -201,7 +201,7 @@ const Region<Ind2D>& wallNodes(Mesh* mesh) {
   if (!mesh->isUnstructured()) {
     return none;
   }
-  mesh->wallLayout(); // Refuses grids without wall_layout = 1
+  mesh->checkWallLayout();
   throw BoutException("{:s} is missing: call Mesh::createWallBoundaries", name);
 }
 

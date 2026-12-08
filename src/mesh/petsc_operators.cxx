@@ -339,7 +339,7 @@ Region<Ind3D> PetscCellMapping::create_region_xout(const Field3D& cell_number,
 
 std::optional<Field3D> PetscCellMapping::readWallNode(const Field3D& cell_number) {
   Mesh* mesh = cell_number.getMesh();
-  if (mesh == nullptr or mesh->wallLayout() != 1) {
+  if (mesh == nullptr or not mesh->isUnstructured()) {
     return std::nullopt;
   }
   Field3D wall_node{mesh};
@@ -1109,7 +1109,7 @@ Field3D PetscOperators::computeYup(const Field3D& f) const {
 
   // Dirichlet wall nodes (unstructured meshes) have no legs:
   // identity slices, so that operators over RGN_NOBNDRY see their values
-  if (mesh->wallLayout() == 1) {
+  if (mesh->isUnstructured()) {
     BOUT_FOR_SERIAL(i, mesh->getRegion3D("RGN_WALL_NODES")) { result[i.yp()] = f[i]; }
   }
 
@@ -1154,7 +1154,7 @@ Field3D PetscOperators::computeYdown(const Field3D& f) const {
 
   // Dirichlet wall nodes (unstructured meshes) have no legs:
   // identity slices, so that operators over RGN_NOBNDRY see their values
-  if (mesh->wallLayout() == 1) {
+  if (mesh->isUnstructured()) {
     BOUT_FOR_SERIAL(i, mesh->getRegion3D("RGN_WALL_NODES")) { result[i.ym()] = f[i]; }
   }
 

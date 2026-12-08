@@ -279,8 +279,8 @@ public:
   /// evolving node, 1 inner wall, 2 outer wall). Throws on unstructured
   /// grids without `wall_layout = 1` (grids written by older zoidberg
   /// versions, with the wall nodes in the x guard cells, are refused).
-  /// Returns 0 on other meshes, which have no wall nodes inside the x range.
-  int wallLayout();
+  /// Does nothing on other meshes, which have no wall nodes inside the x range.
+  void checkWallLayout();
 
   /// Placement of the Dirichlet wall nodes of an unstructured mesh along x:
   /// the grid integer `wall_placement`, 0 (walls at the two x ends, or no
@@ -301,7 +301,7 @@ public:
   /// without the wall nodes) and the boundary regions "wall_in" (location
   /// BNDRY_XIN) and "wall_out" (BNDRY_XOUT) of the wall nodes on this
   /// processor, which `bndry_xin`/`bndry_xout` = dirichlet_node(...) set.
-  /// Refuses grids without `wall_layout = 1` (see wallLayout()). Does
+  /// Refuses grids without `wall_layout = 1` (see checkWallLayout()). Does
   /// nothing on other meshes. Needs the default regions.
   void createWallBoundaries();
 
@@ -852,9 +852,6 @@ protected:
 
   /// Cached result of isUnstructured() (set once a source exists)
   std::optional<bool> is_unstructured;
-
-  /// Cached result of wallLayout() (set once a source exists)
-  std::optional<int> wall_layout;
 
   /// Cached result of wallPlacement() (set once a source exists)
   std::optional<int> wall_placement;

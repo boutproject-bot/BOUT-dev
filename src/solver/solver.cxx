@@ -1575,22 +1575,28 @@ void Solver::post_rhs(BoutReal UNUSED(t)) {
 #endif
 }
 
+namespace {
+/// Zero @p f at the Dirichlet wall nodes inside the x range (unstructured
+/// meshes, see Mesh::createWallBoundaries)
+template <typename T>
+void zeroWallNodes(T& f) {
+  if (f.getMesh()->isUnstructured()) {
+    BOUT_FOR(i, f.getRegion("RGN_WALL_NODES")) { f[i] = 0.0; }
+  }
+}
+} // namespace
+
 void Solver::zeroWallNodeDerivs() {
-  // Dirichlet wall nodes inside the x range (unstructured grids with
-  // wall_layout = 1) are evolved variables set by their boundary condition:
-  // keep them constant
+  // Dirichlet wall nodes are evolved variables set by their boundary
+  // condition: keep them constant
   for (const auto& f : f2d) {
-    if (!f.constraint && f.var->getMesh()->wallLayout() == 1) {
-      BOUT_FOR(i, f.var->getMesh()->getRegion2D("RGN_WALL_NODES")) {
-        (*f.F_var)[i] = 0.0;
-      }
+    if (!f.constraint) {
+      zeroWallNodes(*f.F_var);
     }
   }
   for (const auto& f : f3d) {
-    if (!f.constraint && f.var->getMesh()->wallLayout() == 1) {
-      BOUT_FOR(i, f.var->getMesh()->getRegion3D("RGN_WALL_NODES")) {
-        (*f.F_var)[i] = 0.0;
-      }
+    if (!f.constraint) {
+      zeroWallNodes(*f.F_var);
     }
   }
 }
@@ -1642,10 +1648,6 @@ void Solver::calculate_mms_error(BoutReal t) {
     *(f.MMS_err) = *(f.var) - solution;
     // Wall nodes are not part of the solution (set by their boundary
     // condition)
-    if (f.var->getMesh()->wallLayout() == 1) {
-      BOUT_FOR(i, f.var->getMesh()->getRegion3D("RGN_WALL_NODES")) {
-        (*f.MMS_err)[i] = 0.0;
-      }
-    }
+    zeroWallNodes(*f.MMS_err);
   }
 }

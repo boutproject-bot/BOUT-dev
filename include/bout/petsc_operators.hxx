@@ -193,7 +193,7 @@ protected:
 /// @c mapOwnedInteriorCells iterates only the evolving interior cells (subset 1) and
 /// provides global PETSc row indices, making it suitable for assembling matrices.
 ///
-/// On unstructured meshes (grid variable @c wall_node, see Mesh::wallLayout) the
+/// On unstructured meshes (grid variable @c wall_node, see Mesh::checkWallLayout) the
 /// wall nodes inside the x range are subsets 2 and 3, not subset 1; their x
 /// guard cells are padding (no cell number). A rank that holds only wall nodes
 /// has no evolving cells (and no leg rows), but owns the rows of its wall cells.

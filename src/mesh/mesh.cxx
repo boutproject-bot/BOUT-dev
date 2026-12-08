@@ -383,30 +383,22 @@ bool Mesh::isUnstructured() {
   return *is_unstructured;
 }
 
-int Mesh::wallLayout() {
-  if (!wall_layout.has_value()) {
-    if (source == nullptr) {
-      return 0;
-    }
-    if (!isUnstructured()) {
-      wall_layout = 0;
-      return 0;
-    }
-    int layout{-1};
-    const bool has_layout = sourceHasVar("wall_layout");
-    if (has_layout) {
-      get(layout, "wall_layout", -1);
-    }
-    if (layout != 1) {
-      throw BoutException(
-          "unstructured grids must have wall_layout = 1; regenerate the grid with the "
-          "current zoidberg ({:s})",
-          has_layout ? fmt::format("found wall_layout = {:d}", layout)
-                     : std::string("wall_layout is missing"));
-    }
-    wall_layout = layout;
+void Mesh::checkWallLayout() {
+  if (!isUnstructured()) {
+    return;
   }
-  return *wall_layout;
+  int layout{-1};
+  const bool has_layout = sourceHasVar("wall_layout");
+  if (has_layout) {
+    get(layout, "wall_layout", -1);
+  }
+  if (layout != 1) {
+    throw BoutException(
+        "unstructured grids must have wall_layout = 1; regenerate the grid with the "
+        "current zoidberg ({:s})",
+        has_layout ? fmt::format("found wall_layout = {:d}", layout)
+                   : std::string("wall_layout is missing"));
+  }
 }
 
 int Mesh::wallPlacement() {
@@ -454,7 +446,7 @@ void Mesh::createWallBoundaries() {
   if (!isUnstructured()) {
     return;
   }
-  wallLayout(); // Refuses grids without wall_layout = 1
+  checkWallLayout();
   if (!sourceHasVar("wall_node")) {
     throw BoutException("The unstructured grid has no wall_node");
   }

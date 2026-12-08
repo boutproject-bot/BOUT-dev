@@ -87,7 +87,7 @@ public:
 };
 
 TEST_F(WallLayoutTest, Regions) {
-  EXPECT_EQ(mesh->wallLayout(), 1);
+  EXPECT_NO_THROW(mesh->checkWallLayout());
   std::set<std::pair<int, int>> walls;
   for (const auto& i : mesh->getRegion3D("RGN_WALL_NODES")) {
     walls.emplace(i.x(), i.y());
@@ -217,7 +217,7 @@ TEST_F(WallLayoutTest, OtherLayoutsRefused) {
        {std::pair{0, "found wall_layout = 0"}, std::pair{2, "found wall_layout = 2"}}) {
     grid["wall_layout"].force(layout);
     static_cast<FakeMesh*>(mesh)->setGridDataSource(new FakeGridDataSource(grid));
-    for (const auto& call : {std::function<void()>([]() { mesh->wallLayout(); }),
+    for (const auto& call : {std::function<void()>([]() { mesh->checkWallLayout(); }),
                              std::function<void()>([]() { mesh->createWallBoundaries(); })}) {
       EXPECT_THAT(call, ::testing::ThrowsMessage<BoutException>(::testing::AllOf(
                             ::testing::HasSubstr(
@@ -251,7 +251,7 @@ TEST_F(WallLayoutTest, StructuredUnaffected) {
     structured["wall_layout"] = 0;
     static_cast<FakeMesh*>(mesh)->setGridDataSource(new FakeGridDataSource(structured));
     EXPECT_FALSE(mesh->isUnstructured());
-    EXPECT_EQ(mesh->wallLayout(), 0);
+    EXPECT_NO_THROW(mesh->checkWallLayout());
     EXPECT_NO_THROW(mesh->createWallBoundaries());
   }
 }
