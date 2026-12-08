@@ -1221,9 +1221,6 @@ public:
       /// 1 / dl of this mesh on the legs
       PetscForwardLegVector inv_dl_plus;
       PetscBackwardLegVector inv_dl_minus;
-      /// Parallel length dy * sqrt(g_22) of the mesh (with boundary values),
-      /// used where the grid file has no dy or g_22
-      Field3D dl;
     };
     /// Set while the K2 matrices of the grid are not yet read; null if the
     /// grid has none or they have been read

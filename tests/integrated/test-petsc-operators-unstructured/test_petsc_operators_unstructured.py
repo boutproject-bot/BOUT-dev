@@ -224,10 +224,17 @@ def truncate_variable(source, target, name):
 
 
 def check_broken_k2(grid):
-    """Grids with broken K2 matrices: each run stops with its own error"""
+    """Grids with broken K2 matrices, or without a variable that K2 needs:
+    each run stops with its own error"""
 
     def version(ds):
         ds["k2_version"].assignValue(99)
+
+    def missing(name):
+        def modify(ds):
+            ds.renameVariable(name, f"disabled_{name}")
+
+        return modify
 
     def weight(ds):
         # A weight in the column of an interior leg: not conservative
@@ -259,6 +266,10 @@ def check_broken_k2(grid):
             "k2_forward_rows",
         ),
         "csr": (csr, "k2_forward_rows/columns/weights are not a consistent CSR matrix"),
+        **{
+            f"no {name}": (missing(name), f"has K2 matrices but no {name}, which")
+            for name in ("k2_version", "dy", "g_22")
+        },
     }
     checks = {}
     for name, (modify, message, *truncate) in cases.items():

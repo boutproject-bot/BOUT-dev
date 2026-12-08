@@ -295,7 +295,9 @@ conservative divergence, used instead of ``Div_minus`` / ``Div_plus`` by
 are read only on first use, by the first call of ``hasK2()`` or of a K2
 operator (e.g. ``conduction_method = PetscOperatorK2``), so that runs that do
 not use them never read or assemble them; their consistency with the grid is
-checked then. This first use is collective and must happen on all
+checked then. They need the grid variables ``k2_version``, ``dy`` and
+``g_22`` (zoidberg writes them); a grid without one of them stops with an
+error that names it. This first use is collective and must happen on all
 processors, as every operator application. A failed load is remembered: later
 calls throw the same error without reading the matrices again, and
 ``Div_minus_k2`` / ``Div_plus_k2`` stay unset. ``hasK2()`` is not thread-safe

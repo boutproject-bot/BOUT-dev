@@ -742,7 +742,7 @@ PetscOperators::Parallel PetscOperators::getParallel() const {
     par.k2_source = std::make_shared<const Parallel::K2Source>(Parallel::K2Source{
         this, PetscForwardLegVector::pointwiseMultiply(dV_leg_plus, inv_dl_plus),
         PetscBackwardLegVector::pointwiseMultiply(dV_leg_minus, inv_dl_minus),
-        inv_dl_plus.copy(), inv_dl_minus.copy(), dl});
+        inv_dl_plus.copy(), inv_dl_minus.copy()});
   }
   return par;
 }
@@ -792,13 +792,14 @@ void PetscOperators::loadK2(const Parallel& par, const Parallel::K2Source& sourc
   // normalised (Hermes-3 divides g_22 by rho_s0^2 on FCI grids). Convert
   // the K2 columns to the lengths of this mesh: factor dl_file / dl_mesh
   // on each leg (1 if the metric is used unchanged).
-  Field3D dl_file = source.dl; // the dl of getParallel
-  if (mesh->sourceHasVar("dy") and mesh->sourceHasVar("g_22")) {
-    dl_file = meshGetField3D(mesh, "dy") * sqrt(meshGetField3D(mesh, "g_22"));
-  } else {
-    output_warn.write("PetscOperators: dy or g_22 missing in the grid file; the K2 "
-                      "matrices are used with the lengths of this mesh\n");
+  for (const char* name : {"k2_version", "dy", "g_22"}) {
+    if (not mesh->sourceHasVar(name)) {
+      throw BoutException("The grid file has K2 matrices but no {:s}, which they need; "
+                          "regenerate the grid with the current zoidberg",
+                          name);
+    }
   }
+  Field3D dl_file = meshGetField3D(mesh, "dy") * sqrt(meshGetField3D(mesh, "g_22"));
   dl_file.splitParallelSlices();
   dl_file.yup() = 0.0;
   dl_file.ydown() = 0.0;
@@ -811,14 +812,12 @@ void PetscOperators::loadK2(const Parallel& par, const Parallel::K2Source& sourc
       par.Interp_minus(dl_file), source.inv_dl_minus);
 
   constexpr int supported_version = 1;
-  if (mesh->sourceHasVar("k2_version")) {
-    int version{0};
-    mesh->get(version, "k2_version", 0);
-    if (version < 1 or version > supported_version) {
-      throw BoutException("K2 matrices of version {} in the grid file; this BOUT++ "
-                          "supports version {}",
-                          version, supported_version);
-    }
+  int version{0};
+  mesh->get(version, "k2_version", 0);
+  if (version < 1 or version > supported_version) {
+    throw BoutException("K2 matrices of version {} in the grid file; this BOUT++ "
+                        "supports version {}",
+                        version, supported_version);
   }
   // Columns scaled from the lengths of the grid file to those of this mesh
   // (assigned to par only after all checks have passed)
