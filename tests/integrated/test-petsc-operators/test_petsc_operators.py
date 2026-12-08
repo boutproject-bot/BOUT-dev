@@ -44,11 +44,6 @@ def analyse_path(path, plot=False, tol=1e-12):
 
     # Operators cached between calls (not rebuilt)
     reused = int(collect("cache_reused", path=path))
-    t_first = float(collect("cache_time_first", path=path))
-    t_second = float(collect("cache_time_second", path=path))
-    print(
-        f"Parallel operator cache: reused {reused}, first {t_first:.3g} s, second {t_second:.3g} s"
-    )
     if reused != 1:
         raise ValueError("PetscOperators::Cache rebuilt the parallel operators")
 

@@ -9,8 +9,6 @@
 #include "bout/petsc_operators.hxx"
 #include "bout/region.hxx"
 
-#include <chrono>
-
 int main(int argc, char** argv) {
   BoutInitialise(argc, argv);
 
@@ -59,22 +57,10 @@ int main(int argc, char** argv) {
 
     // Test3 : the cache keeps the parallel operators alive between calls, so
     // the second request (with no holder in between) reuses them
-    using steady = std::chrono::steady_clock;
-    const PetscOperators::Parallel* first{nullptr};
-    double time_first{0.0};
-    {
-      const auto start = steady::now();
-      const auto par = PetscOperators::Cache::getParallel(bout::globals::mesh);
-      time_first = std::chrono::duration<double>(steady::now() - start).count();
-      first = par.get();
-    }
-    const auto start = steady::now();
+    const PetscOperators::Parallel* first =
+        PetscOperators::Cache::getParallel(bout::globals::mesh).get();
     const auto par = PetscOperators::Cache::getParallel(bout::globals::mesh);
-    const double time_second =
-        std::chrono::duration<double>(steady::now() - start).count();
     dump["cache_reused"] = (par.get() == first) ? 1 : 0;
-    dump["cache_time_first"] = time_first;
-    dump["cache_time_second"] = time_second;
 
     // Test4 : support-operator conduction with a variable coefficient is
     // conservative (sum of dV * divergence vanishes)
