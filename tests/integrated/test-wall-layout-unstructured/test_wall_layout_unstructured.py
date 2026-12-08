@@ -13,9 +13,9 @@
 # 5. with solver:mms = true the wall nodes do not evolve and have no error;
 # 6. the case is not trivial (parallel boundary points, nonzero terms);
 # 7. ranks that hold only wall nodes (NXPE = 4) give the result on 1 rank;
-# 8. grids without wall_layout = 1 or with wall_placement = 2 are refused at
-#    mesh load; 9. so is an old grid with the walls in the x guard cells,
-#    before the processor split;
+# 8. grids without wall_layout or with wall_placement = 2 are refused at mesh
+#    load (other wall_layout values: unit tests); 9. so is an old grid with
+#    the walls in the x guard cells, before the processor split;
 # 10. a restart file with another wall_placement (or without it) is refused.
 #
 # Negative control: another outer wall value on 2 ranks must fail checks 1
@@ -244,17 +244,15 @@ def nowall_grid():
 
 
 def control_grid(kind):
-    """Copy of the grid without wall_layout, or with wall_layout = 0 or 2, or
-    with wall_placement = 2 (kind "placement2")"""
+    """Copy of the grid without wall_layout (kind "nolayout") or with
+    wall_placement = 2 (kind "placement2")"""
     name = f"grid_{kind}.fci.nc"
     shutil.copy(GRID, name)
     with Dataset(name, "a") as f:
         if kind == "placement2":
             f["wall_placement"][...] = 2
-        elif kind == "nolayout":
-            f.renameVariable("wall_layout", "unused_wall_layout")
         else:
-            f["wall_layout"][...] = int(kind[-1])
+            f.renameVariable("wall_layout", "unused_wall_layout")
     return name
 
 
@@ -483,18 +481,14 @@ def test_wall_layout_unstructured():
     failures += check_wall_ranks()
     failures += check_restarts()
 
-    # Check 8: unstructured grids without wall_layout = 1 are refused
-    for kind, found in (
-        ("nolayout", "wall_layout is missing"),
-        ("layout0", "found wall_layout = 0"),
-        ("layout2", "found wall_layout = 2"),
-    ):
-        status, out = run(f"data_{kind}", control_grid(kind), 1)
-        ok = status != 0 and REFUSAL in out and found in out
-        print(f"grid {kind}: stops with '{REFUSAL}' ({found})"
-              f"\t... {'PASS' if ok else 'FAIL'}")
-        if not ok:
-            failures.append(f"grid {kind} not refused")
+    # Check 8: unstructured grids without wall_layout are refused
+    found = "wall_layout is missing"
+    status, out = run("data_nolayout", control_grid("nolayout"), 1)
+    ok = status != 0 and REFUSAL in out and found in out
+    print(f"grid nolayout: stops with '{REFUSAL}' ({found})"
+          f"\t... {'PASS' if ok else 'FAIL'}")
+    if not ok:
+        failures.append("grid nolayout not refused")
     # A wall_placement other than 0 or 1 is refused at mesh load too, not
     # only when the dump file is written (BoutMesh::load prints "Option MXG"
     # right after the check, so it is absent from a refused run)
