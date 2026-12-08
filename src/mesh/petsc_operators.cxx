@@ -185,7 +185,6 @@ std::vector<T> readGridArray(Mesh* mesh, const std::string& name) {
 }
 
 template std::vector<int> readGridArray<int>(Mesh*, const std::string&);
-template std::vector<BoutReal> readGridArray<BoutReal>(Mesh*, const std::string&);
 
 std::vector<BoutReal> readLocalValues(Mesh* mesh, const std::string& name,
                                       const std::vector<int>& indices) {

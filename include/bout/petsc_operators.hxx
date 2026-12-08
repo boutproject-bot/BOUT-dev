@@ -619,7 +619,7 @@ struct CSRSpec {
 LocalCSR readLocalCSR(Mesh* mesh, const CSRSpec& spec,
                       const std::vector<int>& local_rows);
 
-/// @brief Read a whole 1D array of the grid into a std::vector (T is int or BoutReal).
+/// @brief Read a whole 1D array of the grid into a std::vector (T is int).
 ///
 /// Not into an Array, whose memory is not returned to the system when it is freed.
 ///
