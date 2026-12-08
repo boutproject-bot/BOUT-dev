@@ -921,8 +921,8 @@ struct Div_a_Grad_perp_FCI_unstructured::Impl {
   /// call. The matrices are not modified after the constructor, so the
   /// kernel is made once.
   struct Kernel {
-    /// All matrices MPIAIJ, flows with the columns of div; otherwise the
-    /// batch call uses the PETSc path
+    /// Flows with the columns of div; otherwise the batch call uses the
+    /// PETSc path
     bool usable{false};
     bout::petsc::UniqueVec grad_in, value_in, div_in;
     /// Face gradients (four per face point) and matrix output (four per cell)
@@ -1344,27 +1344,17 @@ std::vector<Field3D> Div_a_Grad_perp_FCI_unstructured::apply(
 
 const Div_a_Grad_perp_FCI_unstructured::Impl::Kernel&
 Div_a_Grad_perp_FCI_unstructured::Impl::currentKernel() const {
-  std::vector<Mat> mats{grad.raw(), value.raw(), div.raw()};
-  if (flowR and flowZ) {
-    mats.push_back(flowR->raw());
-    mats.push_back(flowZ->raw());
-  }
   if (kernel) {
     return *kernel;
   }
   kernel.emplace();
-  kernel->usable = true;
-  for (Mat mat : mats) {
-    PetscBool is_mpiaij{PETSC_FALSE};
-    BOUT_DO_PETSC(PetscObjectTypeCompare(reinterpret_cast<PetscObject>(mat), MATMPIAIJ,
-                                         &is_mpiaij));
-    kernel->usable = kernel->usable and is_mpiaij == PETSC_TRUE;
-  }
-  // The flows read the fluxes with the ghosts of div (zoidberg writes div,
-  // flowR and flowZ with one pattern)
-  int usable = kernel->usable ? 1 : 0;
-  for (std::size_t m = 3; usable == 1 and m < mats.size(); ++m) {
-    usable = sameGhosts(div.raw(), mats[m]) ? 1 : 0;
+  // All matrices are MPIAIJ (PetscOperator). The flows read the fluxes with
+  // the ghosts of div (zoidberg writes div, flowR and flowZ with one pattern)
+  int usable = 1;
+  if (flowR and flowZ) {
+    usable = sameGhosts(div.raw(), flowR->raw()) and sameGhosts(div.raw(), flowZ->raw())
+                 ? 1
+                 : 0;
   }
   // The same path on every rank
   MPI_Allreduce(MPI_IN_PLACE, &usable, 1, MPI_INT, MPI_MIN, BoutComm::get());
