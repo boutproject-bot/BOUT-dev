@@ -247,6 +247,10 @@ TEST_F(SolverTest, AddField2DUnstructuredRefused) {
   EXPECT_THAT([&]() { solver.add(vector, "vector"); },
               ::testing::ThrowsMessage<BoutException>(
                   ::testing::HasSubstr("Evolving the 2D variable 'vector' " + refused)));
+  // Constrained 2D variables too
+  EXPECT_THAT([&]() { solver.constraint(field, field, "constrained"); },
+              ::testing::ThrowsMessage<BoutException>(::testing::HasSubstr(
+                  "Evolving the 2D variable 'constrained' " + refused)));
   EXPECT_EQ(solver.n2Dvars(), 0);
 
   Field3D field_3d{};

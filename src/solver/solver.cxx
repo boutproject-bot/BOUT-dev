@@ -201,8 +201,8 @@ void Solver::setModel(PhysicsModel* m) {
  **************************************************************************/
 
 namespace {
-/// Evolved 2D variables are not supported on unstructured meshes (their
-/// Dirichlet wall nodes are handled for Field3D only)
+/// Evolved or constrained 2D variables are not supported on unstructured
+/// meshes (their Dirichlet wall nodes are handled for Field3D only)
 void refuseUnstructured2D(Mesh* mesh, const std::string& name) {
   if (mesh->isUnstructured()) {
     throw BoutException("Evolving the 2D variable '{:s}' is not supported on "
@@ -423,6 +423,7 @@ void Solver::add(Vector3D& v, const std::string& name, const std::string& descri
 
 void Solver::constraint(Field2D& v, Field2D& C_v, std::string name) {
   TRACE("Constrain 2D scalar: Solver::constraint({:s})", name);
+  refuseUnstructured2D(v.getMesh(), name);
 
   if (name.empty()) {
     throw BoutException("ERROR: Constraint requested for variable with empty name\n");
