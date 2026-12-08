@@ -79,6 +79,10 @@ def make_grid():
         walls_y=True,
         dirichlet_walls=True,
         wall_placement="ends",
+        # All seven perpendicular-operator matrices, for the CSR identity
+        # check (upwinding and flow matrices are written only on request)
+        upwinding=True,
+        flows=True,
     )
     with Dataset(GRID) as f:
         assert int(f["wall_layout"][...]) == 1

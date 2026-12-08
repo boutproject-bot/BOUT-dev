@@ -123,11 +123,16 @@ def gridfile(n: int) -> str:
 WALL_LAYOUT = 1
 
 
+# fci_mms checks the upwinded perpendicular operator and its flows on every
+# grid: zoidberg writes their matrices only on request
+DAGP_OPTIONS = {"upwinding": True, "flows": True}
+
+
 def make_test_grid(family: str, n: int, filename: str, k2: bool = True):
     """The grids whose checks use the K2 matrices request them (zoidberg
     writes them by default only with centroid unknowns); the others are
     generated without, to save time"""
-    zu.make_test_grid(family, n, filename=filename, k2=k2)
+    zu.make_test_grid(family, n, filename=filename, k2=k2, **DAGP_OPTIONS)
 
 
 def require_k2(filename: str):
@@ -139,7 +144,7 @@ def make_centroid_grid(n: int, filename: str):
     """bout_mms_iso grid with the unknowns at the dual-cell centroids"""
     pol, field, layout = zu.family_spec("bout_mms_iso", n)
     pol.use_centroid_dofs()
-    zu.make_unstructured_grid(filename, pol, field, **layout)
+    zu.make_unstructured_grid(filename, pol, field, **layout, **DAGP_OPTIONS)
 
 
 K2_PARTS = ("k2-cyl", "k2-iso", "k2-centroid")

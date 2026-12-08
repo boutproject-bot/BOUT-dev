@@ -57,13 +57,19 @@ def make_wall_grid():
         walls_y=True,
         dirichlet_walls=True,
         wall_placement="ends",
+        upwinding=True,
+        flows=True,
     )
     with Dataset(WALL_GRID) as f:
         return np.asarray(f["wall_node"][...]).round().astype(int)[1:-1, 0, 0]
 
 
 def test_dagp_unstructured_batch():
-    make_test_grid("bout_mms_cyl", 32, filename="grid.fci.nc", ny=3)
+    # The test uses upwinding and flows: zoidberg writes their matrices only
+    # on request
+    make_test_grid(
+        "bout_mms_cyl", 32, filename="grid.fci.nc", ny=3, upwinding=True, flows=True
+    )
     kind = make_wall_grid()
     build_and_log("Perpendicular operator batch call")
 
