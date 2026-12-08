@@ -62,31 +62,16 @@
 #   lengths. The K2 checks hold with the normalised dl, and with variable K
 #   and the Dirichlet wall values of f the K2 and support-operator results
 #   are those without normalisation times L^2.
-#
-# If the generated grids have no K2 matrices (zoidberg without K2 support),
-# the K2 checks on them are skipped with a message, and the test still
-# passes; set BOUT_TEST_REQUIRE_K2=1 to make that a failure. For development,
-# BOUT_TEST_K2_HOOK names a command that adds the matrices to a grid file,
-# called as `$BOUT_TEST_K2_HOOK FILE FAMILY` with FAMILY "petsc_slab" or
-# "petsc_slab_tilted".
 
-import inspect
-import os
 import pathlib
-import shlex
 import shutil
-import subprocess
 
 import numpy as np
 from boutdata.collect import collect
 from boututils.run_wrapper import build_and_log, launch, launch_safe
 from netCDF4 import Dataset
 from zoidberg.field import Slab
-from zoidberg.unstructured import (
-    UnstructuredPoloidalGrid,
-    build_grid_data,
-    make_unstructured_grid,
-)
+from zoidberg.unstructured import UnstructuredPoloidalGrid, make_unstructured_grid
 
 
 def run(nproc, args, path=None):
@@ -246,9 +231,7 @@ def has_k2(filename):
         return "k2_forward_weights" in ds.variables
 
 
-def make_grid(filename, Bz, family):
-    # zoidberg writes K2 by default only with centroid unknowns
-    k2 = {"k2": True} if "k2" in inspect.signature(build_grid_data).parameters else {}
+def make_grid(filename, Bz):
     pol = UnstructuredPoloidalGrid.slab(
         5, 4, 1.0, 1.0, R0=1.5, jitter=0.2, jitter_dirs="z", periodic_Z=True, seed=7
     )
@@ -260,23 +243,9 @@ def make_grid(filename, Bz, family):
         Ly=10.0,
         walls_y=True,
         dirichlet_walls=False,  # keep the grid of the former default
-        **k2,
+        k2=True,  # zoidberg writes K2 by default only with centroid unknowns
     )
-    hook = os.environ.get("BOUT_TEST_K2_HOOK")
-    if hook and not has_k2(filename):
-        subprocess.run(shlex.split(hook) + [filename, family], check=True)
-    return has_k2(filename)
-
-
-def k2_unavailable(filename):
-    message = (
-        f"SKIPPED: K2 checks on {filename}: the grid has no K2 matrices "
-        "(k2_forward_weights); this zoidberg does not write them"
-    )
-    print(message)
-    if os.environ.get("BOUT_TEST_REQUIRE_K2", "0") not in ("", "0"):
-        return [message + " (BOUT_TEST_REQUIRE_K2 is set)"]
-    return []
+    assert has_k2(filename), f"{filename} has no K2 matrices"
 
 
 def check_missing_k2(grid):
@@ -672,41 +641,32 @@ def check_k2_decomposition(grid, reference, path):
 
 
 def test_petsc_operators_unstructured():
-    k2_straight = make_grid("grid.fci.nc", 0.0, "petsc_slab")
-    k2_tilted = make_grid("grid_tilted.fci.nc", 0.3, "petsc_slab_tilted")
+    make_grid("grid.fci.nc", 0.0)
+    make_grid("grid_tilted.fci.nc", 0.3)
     build_and_log("Support operators on an unstructured grid")
 
     failures = []
     for nproc, args in ((1, "NYPE=1"), (2, "NYPE=2")):
         path = run(nproc, args)
         failures += [f"{nproc} rank(s): {f}" for f in check(path)]
-        if k2_straight:
-            failures += [f"{nproc} rank(s): {f}" for f in check_k2(path, False)]
-    if not k2_straight:
-        failures += k2_unavailable("grid.fci.nc")
-    if k2_tilted:
-        for nproc, args in ((1, "NYPE=1"), (2, "NYPE=2")):
-            path = run(
-                nproc, f"{args} mesh:file=grid_tilted.fci.nc", f"data_tilted_np{nproc}"
-            )
-            failures += [f"tilted {nproc} rank(s): {f}" for f in check_k2(path, True)]
-        # K2 rows couple nodes on different ranks on the tilted grid
-        failures += check_k2_decomposition(
-            "grid_tilted.fci.nc", "data_tilted_np1", "data_k2_tilted_nxpe2"
+        failures += [f"{nproc} rank(s): {f}" for f in check_k2(path, False)]
+    for nproc, args in ((1, "NYPE=1"), (2, "NYPE=2")):
+        path = run(
+            nproc, f"{args} mesh:file=grid_tilted.fci.nc", f"data_tilted_np{nproc}"
         )
-    else:
-        failures += k2_unavailable("grid_tilted.fci.nc")
+        failures += [f"tilted {nproc} rank(s): {f}" for f in check_k2(path, True)]
+    # K2 rows couple nodes on different ranks on the tilted grid
+    failures += check_k2_decomposition(
+        "grid_tilted.fci.nc", "data_tilted_np1", "data_k2_tilted_nxpe2"
+    )
     failures += check_missing_k2("grid.fci.nc")
-    if k2_straight:
-        failures += check_k2_decomposition("grid.fci.nc", "data_np1", "data_k2_nxpe2")
-        failures += check_broken_k2("grid.fci.nc")
+    failures += check_k2_decomposition("grid.fci.nc", "data_np1", "data_k2_nxpe2")
+    failures += check_broken_k2("grid.fci.nc")
     failures += check_broken_dagp("grid.fci.nc")
-    if k2_straight:
-        failures += check_fail_together("grid.fci.nc")
-    for grid, ok, ref in (
-        ("grid.fci.nc", k2_straight, "data_np2"),
-        ("grid_tilted.fci.nc", k2_tilted, "data_tilted_np2"),
+    failures += check_fail_together("grid.fci.nc")
+    for grid, ref in (
+        ("grid.fci.nc", "data_np2"),
+        ("grid_tilted.fci.nc", "data_tilted_np2"),
     ):
-        if ok:
-            failures += [f"normalised {grid}: {f}" for f in check_normalised(grid, ref)]
+        failures += [f"normalised {grid}: {f}" for f in check_normalised(grid, ref)]
     assert not failures, failures
