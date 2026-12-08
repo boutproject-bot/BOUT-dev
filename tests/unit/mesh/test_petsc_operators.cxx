@@ -103,9 +103,15 @@ TEST_F(PetscMappingTest, not_a_permutation) {
 }
 
 TEST_F(PetscMappingTest, structured_no_permutation_check) {
-  // Structured meshes keep the checks of the index spaces as they were: stored
-  // indices that are not a permutation, and a negative size, are not refused
-  EXPECT_NO_THROW(PetscLegMapping(2, {0, 0}));
+  // On structured meshes the stored indices are not checked to be a
+  // permutation, and a negative size is not refused
+  Field3D cell_number{-1.0};
+  cell_number(1, 1, 0) = 0;
+  cell_number(0, 1, 1) = 0;
+  const Field3D forward_cell_number{-1.0};
+  const Field3D backward_cell_number{-1.0};
+  EXPECT_NO_THROW(
+      PetscCellMapping(cell_number, forward_cell_number, backward_cell_number, 2));
   EXPECT_NO_THROW(PetscLegMapping(-1, {}));
 }
 
@@ -598,8 +604,8 @@ public:
 };
 } // namespace
 
-// The checks of the forward_rows size are those of the mesh kind: on
-// structured meshes rows beyond the end of the array are empty, as before
+// The checks of the forward_rows size depend on the mesh kind: on structured
+// meshes rows beyond the end of the array are empty
 TEST_F(PetscOperatorTest, forward_rows_size_structured) {
   const PetscOperatorsGrid grid(false);
   grid.source->ints["forward_rows"] = {0};

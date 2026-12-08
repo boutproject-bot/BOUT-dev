@@ -1194,7 +1194,8 @@ Div_a_Grad_perp_FCI_unstructured::Div_a_Grad_perp_FCI_unstructured(Mesh* mesh,
       }
     }
   }
-  // Same inode setting as the cell space (see PetscIndexMapping::noInodes)
+  // Same mesh kind as the cell space: inode setting and index check (see
+  // PetscIndexMapping::noInodes and buildPermutation)
   const auto faces = std::make_shared<const PetscFacePointMapping>(
       n_facepoints, local_facepoints, cells->noInodes());
 
