@@ -816,7 +816,7 @@ F_NR, F_NP = 3, 5
 G_CORE = 0.7  # [g] bndry_core in data/BOUT.inp
 
 
-def write_faces(name, exb=False):
+def write_faces(name, exb=False, curl=False):
     """A flat-cell grid file (variables us_*), with the geometry of the faces
     for the E x B flow if asked. Returns its variables."""
     rng = np.random.default_rng(5)
@@ -866,6 +866,11 @@ def write_faces(name, exb=False):
         v["us_face_Bp"] = 0.2 + 0.3 * rng.random(len(faces))
         angle = 2 * np.pi * rng.random(nall)
         v["us_bR"], v["us_bZ"] = 0.1 * np.cos(angle), 0.1 * np.sin(angle)
+    if curl:
+        # Flux of curl(b / B) through each face from L to R; none through a wall
+        v["us_face_curl"] = np.where(
+            v["us_face_kind"] == 2, 0.0, rng.random(len(faces)) - 0.5
+        )
     with Dataset(name, "w") as d:
         d.createDimension("us_cell", nall)
         d.createDimension("us_face", len(faces))
@@ -1130,6 +1135,8 @@ def exb_advection(flat, ncolumns, n, phi, boundary_flux):
     own_up, own_down = 0.5 * (phi + above(phi)), 0.5 * (phi + below(phi))
     out = np.zeros(n.shape)
     up, down = np.zeros(n.shape), np.zeros(n.shape)
+    volume_out, curvature = np.zeros(n.shape), np.zeros(n.shape)
+    dz = 2 * np.pi / NZ
     names = ("inner", "outer", "forward", "backward")
     for name, (nb, has, _, _, angle) in zip(names, stored_neighbours(flat, ncolumns)):
         coef = np.where(has, flat[f"xmap_{name}_exb"], 0.0)
@@ -1143,19 +1150,33 @@ def exb_advection(flat, ncolumns, n, phi, boundary_flux):
         face_down = 0.25 * (phi + below(phi) + phi_s + below(phi_s))
         flow = coef[:, None] * (face_up - face_down)
         out += flow * np.where(flow > 0, n, n_s)
+        volume_out += flow
         up -= coef[:, None] * (face_up - own_up)
         down -= coef[:, None] * (face_down - own_down)
+        if "curl_z" in flat:
+            # Flux of curl(b / B) through the face times the potential on it
+            flux = np.where(has, flat[f"xmap_{name}_curl"], 0.0)
+            curvature += dz * flux[:, None] * 0.5 * (phi + phi_s)
     out += up * np.where(up > 0, n, above(n)) - down * np.where(down > 0, below(n), n)
-    return out / (flat["J"] * 2 * np.pi / NZ)[:, None]
+    if "curl_z" in flat:
+        # The flows have no compression of their own: it is that of
+        # curl(b / B) . Grad(phi), with curl_z through the z faces
+        curvature += flat["curl_z"][:, None] * (own_up - own_down)
+        out += n * (curvature - (volume_out + up - down))
+    return out / (flat["J"] * dz)[:, None]
 
 
-def test_shiftedmap_exb():
-    """E x B advection on a list of cells with a coefficient for each face"""
+@pytest.mark.parametrize("curvature", [False, True])
+def test_shiftedmap_exb(curvature):
+    """E x B advection on a list of cells with a coefficient for each face.
+    With the flux of curl(b / B) through the faces in the grid file, the
+    flows carry no compression of their own and the operator adds
+    n curl(b / B) . Grad(phi)."""
     shiftedmap = pytest.importorskip("zoidberg.shiftedmap")
     if not hasattr(shiftedmap, "recast_faces"):
         pytest.skip("zoidberg.shiftedmap has no recast_faces")
     build_and_log("ShiftedMetricMap")
-    write_faces("faces_exb.nc", exb=True)
+    write_faces("faces_exb.nc", exb=True, curl=curvature)
     out = shiftedmap.recast_faces("faces_exb.nc", "faces_exb_map.nc")
     boundary = out["boundary"]
     ncells = len(boundary)
@@ -1169,6 +1190,9 @@ def test_shiftedmap_exb():
         }
     if "xmap_inner_exb" not in flat:
         pytest.skip("zoidberg.shiftedmap.recast_faces has no E x B coefficients")
+    if curvature and "curl_z" not in flat:
+        pytest.skip("zoidberg.shiftedmap.recast_faces has no fluxes of curl(b / B)")
+    assert curvature == ("curl_z" in flat)
     bounded = np.where(boundary == 1)[0] - 1
 
     rng = np.random.default_rng(17)
@@ -1196,10 +1220,11 @@ def test_shiftedmap_exb():
     }
     expected["exb_scaled"] = 2.0 * expected["exb"]
     size = np.max(np.abs(expected["exb"][domain]))
-    # The flow through the core faces and the angle along the field matter
-    assert (
-        np.max(np.abs(expected["exb"] - expected["exb_closed"])[bounded]) > 0.01 * size
-    )
+    # The flow through the core faces matters, unless the flows carry no
+    # compression: then a boundary cell with the values of the cell it
+    # bounds changes nothing. The angle along the field matters.
+    through_core = np.max(np.abs(expected["exb"] - expected["exb_closed"])[bounded])
+    assert through_core < 1e-12 * size if curvature else through_core > 0.01 * size
     straight = flat | {"pmap_forward_dzeta": 0.0 * flat["pmap_forward_dzeta"]}
     other = exb_advection(straight, ncolumns, n, phi, True)
     assert np.max(np.abs(other - expected["exb"])[domain]) > 1e-4 * size
@@ -1207,9 +1232,19 @@ def test_shiftedmap_exb():
     # all z only carries the variation of n around in z
     ones = np.ones((1, NZ))
     still = exb_advection(flat, ncolumns, n[:, :1] * ones, phi[:, :1] * ones, True)
-    assert np.max(np.abs(still)) < 1e-12 * size
     turning = exb_advection(flat, ncolumns, n, phi[:, :1] * ones, True)
-    assert np.max(np.abs(np.mean(turning, axis=1))) < 1e-12 * size
+    if curvature:
+        # The flows alone give no compression: for a uniform n what is left
+        # is curl(b / B) . Grad(phi), the same whatever the value of n, and
+        # it does not vanish for a potential without variation in z
+        level = exb_advection(flat, ncolumns, 0.0 * n + 1.0, phi, True)
+        double = exb_advection(flat, ncolumns, 0.0 * n + 2.0, phi, True)
+        assert np.max(np.abs(double - 2.0 * level)[domain]) < 1e-12 * size
+        assert np.max(np.abs(level[domain])) > 1e-3 * size
+        assert np.max(np.abs(still[domain])) > 1e-3 * size
+    else:
+        assert np.max(np.abs(still)) < 1e-12 * size
+        assert np.max(np.abs(np.mean(turning, axis=1))) < 1e-12 * size
 
     failures = []
     for nproc in (1, 2):

@@ -1018,6 +1018,21 @@ ExBAdvectionShiftedMap::ExBAdvectionShiftedMap(Mesh* mesh, BoutReal length_unit,
   for (const auto& coef : coefs) {
     coefs_closed.emplace_back(copy(coef));
   }
+
+  // The flux of curl(b / B) through the faces, [length / field] as well
+  Field2D along_z{mesh};
+  has_curvature = (mesh->get(along_z, "curl_z", 0.0, false) == 0);
+  if (has_curvature) {
+    curl_z = Field3D{along_z} * (field_unit / length_unit);
+    for (const auto* side : {"inner", "outer", "forward", "backward"}) {
+      Field2D flux{mesh};
+      const std::string name = fmt::format("xmap_{}_curl", side);
+      if (mesh->get(flux, name, 0.0, false) != 0) {
+        throw BoutException("ExBAdvectionShiftedMap: {} is not in the grid file", name);
+      }
+      curls.emplace_back(Field3D{flux} * (field_unit / length_unit));
+    }
+  }
   BOUT_FOR(i, coefs[0].getRegion("RGN_NOBNDRY")) {
     if (boundary_inner[i] != 0.0) {
       coefs_closed[0][i] = 0.0;
@@ -1073,6 +1088,7 @@ Field3D ExBAdvectionShiftedMap::operator()(const Field3D& n_in, const Field3D& f
     BoutReal out = 0.0;  // Flow out of the cell
     BoutReal up = 0.0;   // Flow in +z through the upper z face, per unit of n
     BoutReal down = 0.0; // and through the lower z face
+    BoutReal volume_out = 0.0; // Flow of volume out through the four faces
     for (std::size_t side = 0; side < 4; ++side) {
       const BoutReal coef = face_coefs[side][i];
       if (coef == 0.0) {
@@ -1084,11 +1100,29 @@ Field3D ExBAdvectionShiftedMap::operator()(const Field3D& n_in, const Field3D& f
       const BoutReal face_down = 0.25 * (f[i] + f[zm] + fs[i] + fs[zm]);
       const BoutReal flow = coef * (face_up - face_down);
       out += flow * ((flow > 0.0) ? n[i] : n_side[side][i]);
+      volume_out += flow;
       up -= coef * (face_up - own_up);
       down -= coef * (face_down - own_down);
     }
     out += up * ((up > 0.0) ? n[i] : n[zp]);
     out -= down * ((down > 0.0) ? n[zm] : n[i]);
+    if (has_curvature) {
+      // The flows through the radial faces alone are not divergence-free,
+      // and their divergence is not the curvature (the flow within the flux
+      // surface is missing). Take it out, and put in curl(b / B) . Grad(f)
+      // from the flux of curl(b / B) through the faces: on the faces at this
+      // z the mean of the two cells (a radial boundary cell holds the value
+      // on the boundary), and through the z faces curl_z
+      BoutReal curvature = curl_z[i] * (own_up - own_down);
+      for (std::size_t side = 0; side < 4; ++side) {
+        const BoutReal flux = curls[side][i];
+        if (flux == 0.0) {
+          continue;
+        }
+        curvature += dz[i] * flux * 0.5 * (f[i] + f_side[side][i]);
+      }
+      out += n[i] * (curvature - (volume_out + up - down));
+    }
     result[i] = out / (J[i] * dx[i] * dy[i] * dz[i]);
   }
   return result;

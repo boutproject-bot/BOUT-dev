@@ -406,6 +406,22 @@ inline std::shared_ptr<Div_a_Grad_perp_FCI> Div_a_Grad_perp_FCI::create(Mesh* me
 ///
 /// The flows through a face shared by two cells are equal and opposite for
 /// radial neighbours. No flow passes a wall or a target.
+///
+/// These flows alone are not the whole E x B flow: the flow within the flux
+/// surface through the faces along the field is missing, and with it the
+/// divergence of the flows is not that of the E x B velocity (it has one sign
+/// around a flux surface). If the grid file also has the flux of curl(b / B)
+/// out of each cell through its faces (`xmap_inner_curl` and so on) and the
+/// coefficient `curl_z` of the derivative in z, the operator takes the
+/// divergence of the flows out and returns
+///
+///     v . Grad(n) + n curl(b / B) . Grad(f)
+///
+/// with curl(b / B) . Grad(f) = [sum over faces of flux * f on the face
+/// + curl_z * df/dz] / volume, f on a face being the mean of the two cells
+/// (the neighbour along the field at the angle the field line reaches). With
+/// a uniform n this is curl(b / B) . Grad(f) alone, the divergence of
+/// b x Grad(f) / B: of the diamagnetic current if f is the pressure.
 class ExBAdvectionShiftedMap {
 public:
   /// @param[in] mesh         A mesh with the `shiftedmap` transform
@@ -426,6 +442,13 @@ public:
 
 private:
   Mesh* mesh;
+  /// Fluxes of curl(b / B) out through the same faces and the coefficient of
+  /// the derivative in z (`xmap_inner_curl`, ..., `curl_z`), if the grid
+  /// has them. Then the flows through the faces carry no compression of
+  /// their own: operator() returns v.Grad(n) + n curl(b / B).Grad(f)
+  bool has_curvature{false};
+  std::vector<Field3D> curls;
+  Field3D curl_z;
   /// Coefficient towards the inner, outer, forward and backward neighbour
   std::vector<Field3D> coefs;
   /// The same without the faces to radial boundary cells

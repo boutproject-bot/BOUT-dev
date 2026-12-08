@@ -277,8 +277,18 @@ coefficient times the difference in z of the potential on the face, and
 the advected field from the cell the flow leaves. This is the
 approximation of field-aligned turbulence codes: a step across the field
 within the flux surface is a step in z. The neighbours along the field are
-taken from the parallel slices. The flow is compressible where the flux
-tubes change across the flux surfaces, as it is in the plasma.
+taken from the parallel slices.
+
+These flows through the radial faces are not the whole E x B flow (the flow
+within the flux surface through the faces along the field is missing), and
+their divergence is not that of the E x B velocity. If the grid file also
+has the flux of curl(b / B) out of each cell through its faces
+(``xmap_inner_curl`` and so on) and the coefficient ``curl_z`` of the
+derivative in z, the operator removes the divergence of the flows and adds
+the advected field times curl(b / B) . Grad(potential), which is the
+divergence of b x Grad(potential) / B, from those fluxes. With a uniform
+advected field it returns that term alone: the divergence of the
+diamagnetic current if the "potential" is the pressure.
 
 As with the FCI method, fields cannot be transformed to a field-aligned
 grid, and with 3D metrics the metric at the neighbours is read from the
