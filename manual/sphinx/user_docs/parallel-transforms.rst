@@ -293,7 +293,8 @@ In brief:
   ``wall_out`` (locations ``xin`` and ``xout``, so ``bndry_xin`` and
   ``bndry_xout``, or ``bndry_wall_in`` and ``bndry_wall_out``, set them)
   and the region ``RGN_WALL_NODES``; ``RGN_EVOLVING`` is ``RGN_NOBNDRY``
-  without them. Wall nodes are not evolved; set them with the
+  without them (3D regions only: evolving a ``Field2D`` or ``Vector2D`` on
+  an unstructured mesh is refused). Wall nodes are not evolved; set them with the
   ``dirichlet_node`` boundary condition, which evaluates the value at each
   wall node (``dirichlet`` would place the boundary half way to the
   neighbouring x index, which is not a geometric neighbour here). Any

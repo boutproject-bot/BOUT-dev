@@ -7,7 +7,6 @@
 #include "bout/boundary_region.hxx"
 #include "bout/boundary_standard.hxx"
 #include "bout/boutexception.hxx"
-#include "bout/field2d.hxx"
 #include "bout/field3d.hxx"
 #include "bout/options.hxx"
 #if BOUT_HAS_PETSC
@@ -95,7 +94,6 @@ TEST_F(WallLayoutTest, Regions) {
   std::set<std::pair<int, int>> expected = column(1);
   expected.merge(column(4));
   EXPECT_EQ(walls, expected);
-  EXPECT_EQ(mesh->getRegion2D("RGN_WALL_NODES").size(), 4);
 
   std::set<std::pair<int, int>> evolving;
   for (const auto& i : mesh->getRegion3D("RGN_EVOLVING")) {
@@ -104,7 +102,6 @@ TEST_F(WallLayoutTest, Regions) {
   expected = column(2);
   expected.merge(column(3));
   EXPECT_EQ(evolving, expected);
-  EXPECT_EQ(mesh->getRegion2D("RGN_EVOLVING").size(), 4);
 }
 
 TEST_F(WallLayoutTest, BoundaryRegions) {
@@ -189,24 +186,19 @@ TEST_F(WallLayoutTest, ApplyBoundaryByNameKeepsWallNodes) {
 TEST_F(WallLayoutTest, SetBoundaryToCopiesWallNodes) {
   Field3D source{0.0, mesh};
   Field3D f{1.0, mesh};
-  Field2D source_2d{0.0, mesh};
-  Field2D f_2d{1.0, mesh};
   for (int x = 0; x < 6; ++x) {
     for (int y = 0; y < 4; ++y) {
       source(x, y, 0) = 10.0 * x + y;
-      source_2d(x, y) = 10.0 * x + y;
     }
   }
   f.setBoundaryTo(source);
-  f_2d.setBoundaryTo(source_2d);
   for (int y = 1; y <= 2; ++y) {
     for (int x : {1, 4}) {
       EXPECT_DOUBLE_EQ(f(x, y, 0), source(x, y, 0));
-      EXPECT_DOUBLE_EQ(f_2d(x, y), source_2d(x, y));
     }
     // Evolving nodes are not boundary cells
     EXPECT_DOUBLE_EQ(f(2, y, 0), 1.0);
-    EXPECT_DOUBLE_EQ(f_2d(3, y), 1.0);
+    EXPECT_DOUBLE_EQ(f(3, y, 0), 1.0);
   }
 }
 
@@ -350,7 +342,6 @@ TEST_F(WallPlacementTest, Regions) {
   expected.merge(column(3));
   expected.merge(column(5));
   EXPECT_EQ(cells("RGN_EVOLVING"), expected);
-  EXPECT_EQ(mesh->getRegion2D("RGN_EVOLVING").size(), 6);
 }
 
 TEST_F(WallPlacementTest, DirichletNode) {
@@ -507,7 +498,6 @@ TEST_F(WallLayoutZTest, UniformInZ) {
   setGrid(wallNode());
   mesh->createWallBoundaries();
   EXPECT_EQ(mesh->getRegion3D("RGN_WALL_NODES").size(), 8);
-  EXPECT_EQ(mesh->getRegion2D("RGN_WALL_NODES").size(), 4);
 }
 
 TEST_F(WallLayoutZTest, VaryingInZThrows) {

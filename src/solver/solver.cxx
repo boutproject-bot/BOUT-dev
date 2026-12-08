@@ -200,8 +200,21 @@ void Solver::setModel(PhysicsModel* m) {
  * Add fields
  **************************************************************************/
 
+namespace {
+/// Evolved 2D variables are not supported on unstructured meshes (their
+/// Dirichlet wall nodes are handled for Field3D only)
+void refuseUnstructured2D(Mesh* mesh, const std::string& name) {
+  if (mesh->isUnstructured()) {
+    throw BoutException("Evolving the 2D variable '{:s}' is not supported on "
+                        "unstructured meshes: evolve a Field3D",
+                        name);
+  }
+}
+} // namespace
+
 void Solver::add(Field2D& v, const std::string& name, const std::string& description) {
   TRACE("Adding 2D field: Solver::add({:s})", name);
+  refuseUnstructured2D(v.getMesh(), name);
 
 #if CHECK > 0
   if (varAdded(name)) {
@@ -325,6 +338,7 @@ void Solver::add(Field3D& v, const std::string& name, const std::string& descrip
 
 void Solver::add(Vector2D& v, const std::string& name, const std::string& description) {
   TRACE("Adding 2D vector: Solver::add({:s})", name);
+  refuseUnstructured2D(v.x.getMesh(), name);
 
   if (varAdded(name)) {
     throw BoutException("Variable '{:s}' already added to Solver", name);
@@ -1578,8 +1592,7 @@ void Solver::post_rhs(BoutReal UNUSED(t)) {
 namespace {
 /// Zero @p f at the Dirichlet wall nodes inside the x range (unstructured
 /// meshes, see Mesh::createWallBoundaries)
-template <typename T>
-void zeroWallNodes(T& f) {
+void zeroWallNodes(Field3D& f) {
   if (f.getMesh()->isUnstructured()) {
     BOUT_FOR(i, f.getRegion("RGN_WALL_NODES")) { f[i] = 0.0; }
   }
@@ -1588,12 +1601,8 @@ void zeroWallNodes(T& f) {
 
 void Solver::zeroWallNodeDerivs() {
   // Dirichlet wall nodes are evolved variables set by their boundary
-  // condition: keep them constant
-  for (const auto& f : f2d) {
-    if (!f.constraint) {
-      zeroWallNodes(*f.F_var);
-    }
-  }
+  // condition: keep them constant (Field2D are not evolved on unstructured
+  // meshes, see add)
   for (const auto& f : f3d) {
     if (!f.constraint) {
       zeroWallNodes(*f.F_var);

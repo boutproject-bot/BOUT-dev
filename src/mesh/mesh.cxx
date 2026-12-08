@@ -454,7 +454,6 @@ void Mesh::createWallBoundaries() {
   get(wall_node, "wall_node", -1.0, false);
 
   Region<Ind3D>::RegionIndices walls;
-  Region<Ind2D>::RegionIndices walls_2d;
   std::array<std::vector<std::pair<int, int>>, 2> nodes; // inner, outer
   BOUT_FOR_SERIAL(i, getRegion3D("RGN_NOBNDRY")) {
     const int kind = ROUND(wall_node[i]);
@@ -473,16 +472,12 @@ void Mesh::createWallBoundaries() {
     }
     walls.push_back(i);
     if (i.z() == zstart) {
-      walls_2d.emplace_back((i.x() * LocalNy) + i.y(), LocalNy, 1);
       nodes[kind - 1].emplace_back(i.x(), i.y());
     }
   }
   addRegion3D("RGN_WALL_NODES", Region<Ind3D>(walls));
-  addRegion2D("RGN_WALL_NODES", Region<Ind2D>(walls_2d));
   addRegion3D("RGN_EVOLVING",
               mask(getRegion3D("RGN_NOBNDRY"), getRegion3D("RGN_WALL_NODES")));
-  addRegion2D("RGN_EVOLVING",
-              mask(getRegion2D("RGN_NOBNDRY"), getRegion2D("RGN_WALL_NODES")));
 
   const std::array<std::pair<const char*, BndryLoc>, 2> sides{
       {{"wall_in", BNDRY_XIN}, {"wall_out", BNDRY_XOUT}}};

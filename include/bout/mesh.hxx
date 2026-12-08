@@ -296,7 +296,7 @@ public:
   /// would be read in another x order of the nodes
   void checkRestartWallPlacement(const Options& restart);
 
-  /// Create the regions of the Dirichlet wall nodes of an unstructured
+  /// Create the 3D regions of the Dirichlet wall nodes of an unstructured
   /// mesh: RGN_WALL_NODES (`wall_node` > 0), RGN_EVOLVING (RGN_NOBNDRY
   /// without the wall nodes) and the boundary regions "wall_in" (location
   /// BNDRY_XIN) and "wall_out" (BNDRY_XOUT) of the wall nodes on this
