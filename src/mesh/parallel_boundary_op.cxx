@@ -17,10 +17,7 @@ BoutReal BoundaryOpPar::getValue(const bout::boundary::BoundaryRegionFCI::Point&
     Mesh* mesh = bndry.localmesh();
     bout::generator::Context context(bndry.s_x(), bndry.s_y(), bndry.s_z(), CELL_CENTRE,
                                      mesh, t);
-    if (!unstructured.has_value()) {
-      unstructured = mesh->isUnstructured();
-    }
-    if (*unstructured) {
+    if (mesh->isUnstructured()) {
       // The boundary point is at a real y index, half a cell beyond the last
       // cell; the integer Context truncates it (to the cell itself or to its
       // neighbour). Index the boundary cell instead, so that grid variables
