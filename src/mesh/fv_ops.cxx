@@ -25,12 +25,10 @@
 
 #include <algorithm>
 #include <array>
-#include <limits>
 #include <map>
 #include <math.h>
 #include <memory>
 #include <optional>
-#include <utility>
 #include <vector>
 
 namespace {
@@ -739,63 +737,23 @@ template Field3D Div_par_fvv_heating<WENO3>(const Field3D& f_in, const Field3D& 
 template Field3D Div_a_Grad_perp_limit<WENO3>(const Field3D& a, const Field3D& g,
                                               const Field3D& f);
 
-namespace {
-/// Argument checks of Div_a_Grad_perp_FCI::apply; one fresh flow field per term
-void prepareBatch(const std::vector<Div_a_Grad_perp_FCI::Term>& terms,
-                  std::vector<Field3D>* flow_x, std::vector<Field3D>* flow_z) {
-  if ((flow_x == nullptr) != (flow_z == nullptr)) {
-    throw BoutException("Div_a_Grad_perp_FCI::apply: pass both flow vectors or none");
-  }
-  for (const auto& term : terms) {
-    if (term.f == nullptr) {
-      throw BoutException("Div_a_Grad_perp_FCI::apply: term without f");
-    }
-  }
-  if (flow_x != nullptr) {
-    flow_x->assign(terms.size(), Field3D{});
-    flow_z->assign(terms.size(), Field3D{});
-  }
-}
-} // namespace
-
-std::vector<Field3D> Div_a_Grad_perp_FCI::apply(const std::vector<Term>& terms,
-                                                std::vector<Field3D>* flow_x,
-                                                std::vector<Field3D>* flow_z,
-                                                bool upwinding) const {
-  prepareBatch(terms, flow_x, flow_z);
-  std::vector<Field3D> result;
-  result.reserve(terms.size());
-  for (std::size_t i = 0; i < terms.size(); ++i) {
-    const auto& term = terms[i];
-    if (flow_x != nullptr) {
-      result.push_back((*this)(term.a, *term.f, (*flow_x)[i], (*flow_z)[i], upwinding));
-    } else {
-      result.push_back((*this)(term.a, *term.f, upwinding));
-    }
-  }
-  return result;
-}
-
-std::map<Mesh*, std::weak_ptr<Div_a_Grad_perp_FCI>>
-    Div_a_Grad_perp_FCI_structured::op_cache;
-std::map<Mesh*, std::weak_ptr<Div_a_Grad_perp_FCI>>
-    Div_a_Grad_perp_FCI_unstructured::op_cache;
-std::shared_ptr<Div_a_Grad_perp_FCI>
-Div_a_Grad_perp_FCI_structured::create(Mesh* mesh, BoutReal rho_s0) {
-  if (auto search = Div_a_Grad_perp_FCI_structured::op_cache.find(mesh);
-      search != Div_a_Grad_perp_FCI_structured::op_cache.end()) {
+std::map<Mesh*, std::weak_ptr<Div_a_Grad_perp_FCI>> Div_a_Grad_perp_FCI::op_cache;
+std::shared_ptr<Div_a_Grad_perp_FCI> Div_a_Grad_perp_FCI::create(Mesh* mesh,
+                                                                 BoutReal rho_s0) {
+  if (auto search = Div_a_Grad_perp_FCI::op_cache.find(mesh);
+      search != Div_a_Grad_perp_FCI::op_cache.end()) {
     if (std::shared_ptr<Div_a_Grad_perp_FCI> spt = search->second.lock()) {
       return spt;
     }
     output_warn.write("\tPreformance Warning: DIV_A_GRAD_PERP needs to be re-created!\n");
   }
-  auto dagp = std::make_shared<Div_a_Grad_perp_FCI_structured>(*mesh);
+  auto dagp = std::make_shared<Div_a_Grad_perp_FCI>(*mesh);
   dagp->volume /= rho_s0 * rho_s0;
-  Div_a_Grad_perp_FCI_structured::op_cache[mesh] = dagp;
+  Div_a_Grad_perp_FCI::op_cache[mesh] = dagp;
   return dagp;
 }
 
-Div_a_Grad_perp_FCI_structured::Div_a_Grad_perp_FCI_structured(Mesh& mesh)
+Div_a_Grad_perp_FCI::Div_a_Grad_perp_FCI(Mesh& mesh)
     : fac_XX(&mesh), fac_XZ(&mesh), fac_ZX(&mesh), fac_ZZ(&mesh), volume(&mesh) {
   ASSERT0(mesh.get(fac_XX, "dagp_fv_XX", 0.0, false) == 0);
   ASSERT0(mesh.get(fac_XZ, "dagp_fv_XZ", 0.0, false) == 0);
@@ -811,28 +769,24 @@ Div_a_Grad_perp_FCI_structured::Div_a_Grad_perp_FCI_structured(Mesh& mesh)
                             mesh.zstart, mesh.zend, mesh.LocalNy, mesh.LocalNz));
   }
 }
-
-Field3D Div_a_Grad_perp_FCI_structured::operator()(const Field3D& a, const Field3D& f,
-                                                   Field3D& flow_xlow, Field3D& flow_zlow,
-                                                   bool upwinding) const {
+Field3D Div_a_Grad_perp_FCI::operator()(const Field3D& a, const Field3D& f,
+                                        Field3D& flow_xlow, Field3D& flow_zlow,
+                                        bool upwinding) const {
   if (upwinding) {
     return operator()<true, true>(a, f, &flow_xlow, &flow_zlow);
   }
   return operator()<true, false>(a, f, &flow_xlow, &flow_zlow);
 }
-
-Field3D Div_a_Grad_perp_FCI_structured::operator()(const Field3D& a, const Field3D& f,
-                                                   bool upwinding) const {
+Field3D Div_a_Grad_perp_FCI::operator()(const Field3D& a, const Field3D& f,
+                                        bool upwinding) const {
   if (upwinding) {
     return operator()<false, true>(a, f, nullptr, nullptr);
   }
   return operator()<false, false>(a, f, nullptr, nullptr);
 }
-
 template <bool extra, bool upwinding>
-Field3D Div_a_Grad_perp_FCI_structured::operator()(const Field3D& a, const Field3D& f,
-                                                   Field3D* flow_xlow,
-                                                   Field3D* flow_zlow) const {
+Field3D Div_a_Grad_perp_FCI::operator()(const Field3D& a, const Field3D& f,
+                                        Field3D* flow_xlow, Field3D* flow_zlow) const {
   auto result{zeroFrom(f)};
   ASSERT1_FIELDS_COMPATIBLE(a, f);
 #if BOUT_HAS_OPENMP
@@ -896,10 +850,9 @@ Field3D Div_a_Grad_perp_FCI_structured::operator()(const Field3D& a, const Field
   }
   return result / volume;
 }
-
 template <bool upwinding>
-inline BoutReal Div_a_Grad_perp_FCI_structured::xflux(const Field3D& a, const Field3D& f,
-                                                      const Ind3D& i) const {
+inline BoutReal Div_a_Grad_perp_FCI::xflux(const Field3D& a, const Field3D& f,
+                                           const Ind3D& i) const {
   const auto ixp = i.xp();
   const auto dx = f[ixp] - f[i];
   BoutReal av = BoutNaN;
@@ -911,10 +864,9 @@ inline BoutReal Div_a_Grad_perp_FCI_structured::xflux(const Field3D& a, const Fi
   const auto dz = 0.5 * (f[i.zp()] - f[i.zm()] + f[i.zp().xp()] - f[i.zm().xp()]);
   return -((fac_XX[i] * dx) + (fac_XZ[i] * dz)) * av;
 }
-
 template <bool upwinding>
-inline BoutReal Div_a_Grad_perp_FCI_structured::zflux(const Field3D& a, const Field3D& f,
-                                                      const Ind3D& i) const {
+inline BoutReal Div_a_Grad_perp_FCI::zflux(const Field3D& a, const Field3D& f,
+                                           const Ind3D& i) const {
   const auto izp = i.zp();
   const auto dz = f[izp] - f[i];
   BoutReal av = BoutNaN;
@@ -1156,11 +1108,13 @@ Field3D unpackInterleaved(const PetscCellMappingPtr& mapping, const PetscScalar*
 struct Div_a_Grad_perp_FCI_unstructured::Impl {};
 #endif
 
-std::shared_ptr<Div_a_Grad_perp_FCI>
+std::map<Mesh*, std::weak_ptr<Div_a_Grad_perp_FCI_unstructured>>
+    Div_a_Grad_perp_FCI_unstructured::op_cache;
+std::shared_ptr<Div_a_Grad_perp_FCI_unstructured>
 Div_a_Grad_perp_FCI_unstructured::create(Mesh* mesh, BoutReal rho_s0) {
   if (auto search = Div_a_Grad_perp_FCI_unstructured::op_cache.find(mesh);
       search != Div_a_Grad_perp_FCI_unstructured::op_cache.end()) {
-    if (std::shared_ptr<Div_a_Grad_perp_FCI> spt = search->second.lock()) {
+    if (auto spt = search->second.lock()) {
       return spt;
     }
     output_warn.write("\tPreformance Warning: DIV_A_GRAD_PERP needs to be re-created!\n");
@@ -1349,7 +1303,20 @@ Field3D Div_a_Grad_perp_FCI_unstructured::operator()(const Field3D& a, const Fie
 std::vector<Field3D> Div_a_Grad_perp_FCI_unstructured::apply(
     const std::vector<Term>& terms, std::vector<Field3D>* flow_x,
     std::vector<Field3D>* flow_z, bool upwinding) const {
-  prepareBatch(terms, flow_x, flow_z);
+  if ((flow_x == nullptr) != (flow_z == nullptr)) {
+    throw BoutException("Div_a_Grad_perp_FCI_unstructured::apply: pass both flow "
+                        "vectors or none");
+  }
+  for (const auto& term : terms) {
+    if (term.f == nullptr) {
+      throw BoutException("Div_a_Grad_perp_FCI_unstructured::apply: term without f");
+    }
+  }
+  if (flow_x != nullptr) {
+    // One fresh flow field per term
+    flow_x->assign(terms.size(), Field3D{});
+    flow_z->assign(terms.size(), Field3D{});
+  }
   if (impl->single_pass and not upwinding and impl->currentKernel().usable) {
     return impl->applySinglePass(terms, flow_x, flow_z);
   }

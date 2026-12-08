@@ -334,7 +334,7 @@ int main(int argc, char** argv) {
     // Perpendicular diffusion (poloidal-plane form on unstructured meshes).
     // In its own scope so that the PETSc objects are released before
     // BoutFinalise
-    const auto dagp = FV::Div_a_Grad_perp_FCI::create(mesh, 1.0);
+    const auto dagp = FV::Div_a_Grad_perp_FCI_unstructured::create(mesh, 1.0);
     Field3D flow_R;
     Field3D flow_Z;
     const Field3D dagp_result = (*dagp)(K, input, flow_R, flow_Z, false);

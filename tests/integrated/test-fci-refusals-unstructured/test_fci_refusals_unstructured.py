@@ -5,7 +5,7 @@
 #   (here hermitespline) is refused when the FCI maps are made;
 # * a grid with MYG = 2 is refused (only MYG = 1 is supported);
 # * FCITransform::integrateParallelSlices (FCIMap::integrate) is refused;
-# * Div_a_Grad_perp_FCI with upwinding on a grid without dagp_us_left/right
+# * Div_a_Grad_perp_FCI_unstructured with upwinding on a grid without dagp_us_left/right
 #   is refused; without upwinding the same grid works;
 # * a grid with nz != 1 (here 2) is refused at mesh load.
 #

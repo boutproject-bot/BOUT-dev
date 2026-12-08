@@ -91,12 +91,11 @@ int main(int argc, char** argv) {
     // dagp: the default operator (single-pass batch call on unstructured
     // meshes); reference: the batch call through the PETSc calls of
     // operator(), bitwise as single calls
-    const auto dagp = FV::Div_a_Grad_perp_FCI::create(mesh, 1.0);
+    const auto dagp = FV::Div_a_Grad_perp_FCI_unstructured::create(mesh, 1.0);
     const auto unstructuredReference = [&](BoutReal rho_s0) {
       return std::make_shared<FV::Div_a_Grad_perp_FCI_unstructured>(mesh, rho_s0, false);
     };
-    const std::shared_ptr<FV::Div_a_Grad_perp_FCI> reference =
-        mesh->isUnstructured() ? unstructuredReference(1.0) : dagp;
+    const auto reference = unstructuredReference(1.0);
 
     // Coefficient of term k: a temporary, different for every term
     const auto coefficient = [&](int k) { return a * (1.0 + 0.25 * k) + 0.1 * k * f1; };
@@ -124,8 +123,8 @@ int main(int argc, char** argv) {
     BoutReal max_relative = 0.0;
     int not_finite = 0;
     // The single-pass batch call of op against the reference batch call
-    const auto compare = [&](const FV::Div_a_Grad_perp_FCI& op,
-                             const std::vector<FV::Div_a_Grad_perp_FCI::Term>& terms,
+    const auto compare = [&](const FV::Div_a_Grad_perp_FCI_unstructured& op,
+                             const std::vector<FV::Div_a_Grad_perp_FCI_unstructured::Term>& terms,
                              const std::vector<Field3D>& batch,
                              const std::vector<Field3D>* flow_x,
                              const std::vector<Field3D>* flow_z, bool upwinding) {
@@ -154,7 +153,7 @@ int main(int argc, char** argv) {
     // Reference batch call against single calls made after it; the flow
     // vectors start with other contents (the call replaces them). Then the
     // single-pass call, and single calls of dagp after it
-    const auto check = [&](const std::vector<FV::Div_a_Grad_perp_FCI::Term>& terms,
+    const auto check = [&](const std::vector<FV::Div_a_Grad_perp_FCI_unstructured::Term>& terms,
                            bool flows, bool upwinding, const std::string& name) {
       std::vector<Field3D> flow_x(7, f2);
       std::vector<Field3D> flow_z(1, f2);
@@ -201,7 +200,7 @@ int main(int argc, char** argv) {
     for (const bool flows : {false, true}) {
       for (const bool upwinding : {false, true}) {
         for (const auto& which_f : cases) {
-          std::vector<FV::Div_a_Grad_perp_FCI::Term> terms;
+          std::vector<FV::Div_a_Grad_perp_FCI_unstructured::Term> terms;
           for (std::size_t k = 0; k < which_f.size(); ++k) {
             terms.push_back({coefficient(static_cast<int>(k)), fs[which_f[k]]});
           }
@@ -255,7 +254,7 @@ int main(int argc, char** argv) {
     // call uses its own matrices
     if (mesh->isUnstructured()) {
       const FV::Div_a_Grad_perp_FCI_unstructured other(mesh, 2.0);
-      std::vector<FV::Div_a_Grad_perp_FCI::Term> terms{{a, &f0}, {f2, &f1}};
+      std::vector<FV::Div_a_Grad_perp_FCI_unstructured::Term> terms{{a, &f0}, {f2, &f1}};
       std::vector<Field3D> flow_x;
       std::vector<Field3D> flow_z;
       const auto batch = unstructuredReference(2.0)->apply(terms, &flow_x, &flow_z, false);
@@ -279,9 +278,9 @@ int main(int argc, char** argv) {
         BOUT_DO_PETSC(PetscLogEventGetPerfInfo(0, mat_mult, &info));
         return info.count;
       };
-      const auto mults = [&](const FV::Div_a_Grad_perp_FCI& op, bool upwinding) {
+      const auto mults = [&](const FV::Div_a_Grad_perp_FCI_unstructured& op, bool upwinding) {
         // Five terms (two calls of the kernel), with flows
-        const std::vector<FV::Div_a_Grad_perp_FCI::Term> terms{
+        const std::vector<FV::Div_a_Grad_perp_FCI_unstructured::Term> terms{
             {a, &f0}, {f2, &f1}, {2.0 * a, &f0}, {a, &f3}, {f1, &f4}};
         std::vector<Field3D> flow_x;
         std::vector<Field3D> flow_z;

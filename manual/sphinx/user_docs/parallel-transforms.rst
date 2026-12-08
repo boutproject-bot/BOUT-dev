@@ -266,7 +266,9 @@ In brief:
   takes the outer wall hits only; set ``mesh:inner_x = true`` to include
   the inner wall hits. ``mesh:lower_y`` and ``mesh:upper_y`` are only read
   on meshes that are not FCI.
-- `FV::Div_a_Grad_perp_FCI::create` returns an implementation that applies
+- `FV::Div_a_Grad_perp_FCI_unstructured::create` returns the perpendicular
+  diffusion operator of unstructured meshes (`FV::Div_a_Grad_perp_FCI` is
+  for structured meshes only), which applies
   sparse matrices from the grid file (node-centred finite volumes in the
   poloidal plane). Upwinding uses a reconstruction of ``a`` from the side
   with the larger value (zoidberg writes the order-4 fit around that node,

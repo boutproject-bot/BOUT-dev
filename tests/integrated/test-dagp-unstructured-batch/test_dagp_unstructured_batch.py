@@ -1,5 +1,5 @@
 # Batch call of the unstructured perpendicular operator
-# (FV::Div_a_Grad_perp_FCI::apply; terms with the same f share one face
+# (FV::Div_a_Grad_perp_FCI_unstructured::apply; terms with the same f share one face
 # gradient):
 #
 # * through the PETSc path the results and flows of 1 to 5 terms are bitwise

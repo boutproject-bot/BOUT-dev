@@ -1,5 +1,5 @@
 # Micro-benchmark of the unstructured perpendicular operator
-# FV::Div_a_Grad_perp_FCI: time per call and
+# FV::Div_a_Grad_perp_FCI_unstructured: time per call and
 # per nonzero of its matrices (face gradients, face values, divergence), on
 # 1 rank. The measured values are printed to guide optimisation; the time
 # is not asserted (shared CI runners make wall-clock bounds unreliable).
