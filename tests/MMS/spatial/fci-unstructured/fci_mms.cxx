@@ -147,11 +147,6 @@ std::array<BoutReal, 3> solutionError(Mesh* mesh, bout::ConductionMethod method,
   return {rms, static_cast<BoutReal>(its), reason > 0 ? 1.0 : 0.0};
 }
 
-/// Energy test of a conduction method (K = 1, no boundary flux): integrate
-/// du/dt = L u from a random initial state to time @p end_time with the
-/// classical Runge-Kutta method (explicit, so no SUNDIALS or CVODE), step
-/// 2 / rho with rho the spectral radius of L from a power iteration.
-/// Returns {max_t E(t) / E(0), E(end) / E(0), steps}, E = sum dV u^2.
 /// Cell volume dy * dagp_us_volume (without dy: the area in the plane)
 Field3D cellVolume(Mesh* mesh, bool with_dy = true) {
   Field3D volume{mesh};
@@ -168,6 +163,11 @@ BoutReal relativeIntegral(const Field3D& volume, const Field3D& x) {
          / mean(volume * abs(x), true, "RGN_EVOLVING");
 }
 
+/// Energy test of a conduction method (K = 1, no boundary flux): integrate
+/// du/dt = L u from a random initial state to time @p end_time with the
+/// classical Runge-Kutta method (explicit, so no SUNDIALS or CVODE), step
+/// 2 / rho with rho the spectral radius of L from a power iteration.
+/// Returns {max_t E(t) / E(0), E(end) / E(0), steps}, E = sum dV u^2.
 std::array<BoutReal, 3> energyGrowth(Mesh* mesh, bout::ConductionMethod method,
                                      BoutReal end_time) {
   Field3D one{1.0, mesh};
