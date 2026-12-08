@@ -95,10 +95,11 @@ int main(int argc, char** argv) {
     dump["div_par_k_grad_par_som_bndry"] =
         Div_par_K_Grad_par_mod(K, f, flow, true, bout::ConductionMethod::PetscOperator);
 
-    // Test6 : the boundary flux enters with its full value: each boundary
+    // Test6 : the boundary flux of the bndry_flux = true result. Each boundary
     // face counted once (Div_minus / Div_plus of the fluxes on the boundary
-    // legs only) gives the volume integral of the bndry_flux = true result
-    // (interior faces cancel), not half of it
+    // legs only) is the full boundary flux. On this structured grid the
+    // boundary legs have weight 1, so the volume integral (interior faces
+    // cancel) is half of it
     const auto boundary_faces = [&](const PetscForwardLegVector& flux_plus,
                                     const PetscBackwardLegVector& flux_minus) {
       return toField3D(parallel.Div_minus(flux_plus
