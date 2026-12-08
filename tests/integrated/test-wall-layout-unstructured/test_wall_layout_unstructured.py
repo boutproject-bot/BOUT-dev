@@ -16,7 +16,8 @@
 # 8. grids without wall_layout or with wall_placement = 2 are refused at mesh
 #    load (other wall_layout values: unit tests); 9. so is an old grid with
 #    the walls in the x guard cells, before the processor split;
-# 10. a restart file with another wall_placement (or without it) is refused.
+# 10. a restart on the same grid gives the same result; a restart file
+#    without wall_placement is refused (other placements: unit tests).
 #
 # Negative control: another outer wall value on 2 ranks must fail checks 1
 # and 2.
@@ -43,7 +44,6 @@ NY = 8
 GRID = "grid_layout1.fci.nc"
 GRID_ENDS = "grid_layout1_ends.fci.nc"  # same mesh, walls at the x ends
 REFUSAL = "unstructured grids must have wall_layout = 1"
-RESTART_REFUSAL = "The restart file has wall_placement = {}, the grid wall_placement = {}"
 
 
 class TiltedSlab(Slab):
@@ -172,33 +172,22 @@ def check_wall_ranks():
 
 
 def check_restarts():
-    """Check 10: restart files of the other wall placement are refused.
-    Returns the failed checks"""
+    """Check 10: a restart round trip on the same grid, and restart files
+    without wall_placement are refused. Returns the failed checks"""
     failures = []
-    for source, target, placements in (
-        (GRID, GRID_ENDS, (1, 0)),
-        (GRID_ENDS, GRID, (0, 1)),
-    ):
-        path = f"data_restart_{source.split('.')[0]}"
-        status, out = run(path, source, 1)
-        assert status == 0, out
-        first = load(path, source)
-        message = RESTART_REFUSAL.format(*placements)
-        status, out = run(path, target, 1, "restart=true")
-        refused = status != 0 and message in out
-        status, out = run(path, source, 1, "restart=true")
-        same = status == 0 and np.array_equal(
-            load(path, source)["T"], first["T"], equal_nan=True
-        )
-        for text, ok in (
-            (f"restart from {source} on {target}: stops with '{message}'", refused),
-            (f"restart from {source} on {source}: runs, same T", same),
-        ):
-            print(f"{text}\t... {'PASS' if ok else 'FAIL'}")
-            if not ok:
-                failures.append(text)
-    # The restart files of the grid of check 1 without wall_placement
     source = f"data_restart_{GRID.split('.')[0]}"
+    status, out = run(source, GRID, 1)
+    assert status == 0, out
+    first = load(source, GRID)
+    status, out = run(source, GRID, 1, "restart=true")
+    ok = status == 0 and np.array_equal(
+        load(source, GRID)["T"], first["T"], equal_nan=True
+    )
+    text = f"restart from {GRID} on {GRID}: runs, same T"
+    print(f"{text}\t... {'PASS' if ok else 'FAIL'}")
+    if not ok:
+        failures.append(text)
+    # The restart files of the grid of check 1 without wall_placement
     path = f"{source}_noplacement"
     pathlib.Path(path).mkdir(exist_ok=True)
     for restart in pathlib.Path(source).glob("BOUT.restart.*.nc"):
