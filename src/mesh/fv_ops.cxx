@@ -25,12 +25,10 @@
 
 #include <algorithm>
 #include <array>
-#include <limits>
 #include <map>
 #include <math.h>
 #include <memory>
 #include <optional>
-#include <utility>
 #include <vector>
 
 namespace {
@@ -739,63 +737,23 @@ template Field3D Div_par_fvv_heating<WENO3>(const Field3D& f_in, const Field3D& 
 template Field3D Div_a_Grad_perp_limit<WENO3>(const Field3D& a, const Field3D& g,
                                               const Field3D& f);
 
-namespace {
-/// Argument checks of Div_a_Grad_perp_FCI::apply; one fresh flow field per term
-void prepareBatch(const std::vector<Div_a_Grad_perp_FCI::Term>& terms,
-                  std::vector<Field3D>* flow_x, std::vector<Field3D>* flow_z) {
-  if ((flow_x == nullptr) != (flow_z == nullptr)) {
-    throw BoutException("Div_a_Grad_perp_FCI::apply: pass both flow vectors or none");
-  }
-  for (const auto& term : terms) {
-    if (term.f == nullptr) {
-      throw BoutException("Div_a_Grad_perp_FCI::apply: term without f");
-    }
-  }
-  if (flow_x != nullptr) {
-    flow_x->assign(terms.size(), Field3D{});
-    flow_z->assign(terms.size(), Field3D{});
-  }
-}
-} // namespace
-
-std::vector<Field3D> Div_a_Grad_perp_FCI::apply(const std::vector<Term>& terms,
-                                                std::vector<Field3D>* flow_x,
-                                                std::vector<Field3D>* flow_z,
-                                                bool upwinding) const {
-  prepareBatch(terms, flow_x, flow_z);
-  std::vector<Field3D> result;
-  result.reserve(terms.size());
-  for (std::size_t i = 0; i < terms.size(); ++i) {
-    const auto& term = terms[i];
-    if (flow_x != nullptr) {
-      result.push_back((*this)(term.a, *term.f, (*flow_x)[i], (*flow_z)[i], upwinding));
-    } else {
-      result.push_back((*this)(term.a, *term.f, upwinding));
-    }
-  }
-  return result;
-}
-
-std::map<Mesh*, std::weak_ptr<Div_a_Grad_perp_FCI>>
-    Div_a_Grad_perp_FCI_structured::op_cache;
-std::map<Mesh*, std::weak_ptr<Div_a_Grad_perp_FCI>>
-    Div_a_Grad_perp_FCI_unstructured::op_cache;
-std::shared_ptr<Div_a_Grad_perp_FCI>
-Div_a_Grad_perp_FCI_structured::create(Mesh* mesh, BoutReal rho_s0) {
-  if (auto search = Div_a_Grad_perp_FCI_structured::op_cache.find(mesh);
-      search != Div_a_Grad_perp_FCI_structured::op_cache.end()) {
+std::map<Mesh*, std::weak_ptr<Div_a_Grad_perp_FCI>> Div_a_Grad_perp_FCI::op_cache;
+std::shared_ptr<Div_a_Grad_perp_FCI> Div_a_Grad_perp_FCI::create(Mesh* mesh,
+                                                                 BoutReal rho_s0) {
+  if (auto search = Div_a_Grad_perp_FCI::op_cache.find(mesh);
+      search != Div_a_Grad_perp_FCI::op_cache.end()) {
     if (std::shared_ptr<Div_a_Grad_perp_FCI> spt = search->second.lock()) {
       return spt;
     }
     output_warn.write("\tPreformance Warning: DIV_A_GRAD_PERP needs to be re-created!\n");
   }
-  auto dagp = std::make_shared<Div_a_Grad_perp_FCI_structured>(*mesh);
+  auto dagp = std::make_shared<Div_a_Grad_perp_FCI>(*mesh);
   dagp->volume /= rho_s0 * rho_s0;
-  Div_a_Grad_perp_FCI_structured::op_cache[mesh] = dagp;
+  Div_a_Grad_perp_FCI::op_cache[mesh] = dagp;
   return dagp;
 }
 
-Div_a_Grad_perp_FCI_structured::Div_a_Grad_perp_FCI_structured(Mesh& mesh)
+Div_a_Grad_perp_FCI::Div_a_Grad_perp_FCI(Mesh& mesh)
     : fac_XX(&mesh), fac_XZ(&mesh), fac_ZX(&mesh), fac_ZZ(&mesh), volume(&mesh) {
   ASSERT0(mesh.get(fac_XX, "dagp_fv_XX", 0.0, false) == 0);
   ASSERT0(mesh.get(fac_XZ, "dagp_fv_XZ", 0.0, false) == 0);
@@ -811,28 +769,24 @@ Div_a_Grad_perp_FCI_structured::Div_a_Grad_perp_FCI_structured(Mesh& mesh)
                             mesh.zstart, mesh.zend, mesh.LocalNy, mesh.LocalNz));
   }
 }
-
-Field3D Div_a_Grad_perp_FCI_structured::operator()(const Field3D& a, const Field3D& f,
-                                                   Field3D& flow_xlow, Field3D& flow_zlow,
-                                                   bool upwinding) const {
+Field3D Div_a_Grad_perp_FCI::operator()(const Field3D& a, const Field3D& f,
+                                        Field3D& flow_xlow, Field3D& flow_zlow,
+                                        bool upwinding) const {
   if (upwinding) {
     return operator()<true, true>(a, f, &flow_xlow, &flow_zlow);
   }
   return operator()<true, false>(a, f, &flow_xlow, &flow_zlow);
 }
-
-Field3D Div_a_Grad_perp_FCI_structured::operator()(const Field3D& a, const Field3D& f,
-                                                   bool upwinding) const {
+Field3D Div_a_Grad_perp_FCI::operator()(const Field3D& a, const Field3D& f,
+                                        bool upwinding) const {
   if (upwinding) {
     return operator()<false, true>(a, f, nullptr, nullptr);
   }
   return operator()<false, false>(a, f, nullptr, nullptr);
 }
-
 template <bool extra, bool upwinding>
-Field3D Div_a_Grad_perp_FCI_structured::operator()(const Field3D& a, const Field3D& f,
-                                                   Field3D* flow_xlow,
-                                                   Field3D* flow_zlow) const {
+Field3D Div_a_Grad_perp_FCI::operator()(const Field3D& a, const Field3D& f,
+                                        Field3D* flow_xlow, Field3D* flow_zlow) const {
   auto result{zeroFrom(f)};
   ASSERT1_FIELDS_COMPATIBLE(a, f);
 #if BOUT_HAS_OPENMP
@@ -896,10 +850,9 @@ Field3D Div_a_Grad_perp_FCI_structured::operator()(const Field3D& a, const Field
   }
   return result / volume;
 }
-
 template <bool upwinding>
-inline BoutReal Div_a_Grad_perp_FCI_structured::xflux(const Field3D& a, const Field3D& f,
-                                                      const Ind3D& i) const {
+inline BoutReal Div_a_Grad_perp_FCI::xflux(const Field3D& a, const Field3D& f,
+                                           const Ind3D& i) const {
   const auto ixp = i.xp();
   const auto dx = f[ixp] - f[i];
   BoutReal av = BoutNaN;
@@ -911,10 +864,9 @@ inline BoutReal Div_a_Grad_perp_FCI_structured::xflux(const Field3D& a, const Fi
   const auto dz = 0.5 * (f[i.zp()] - f[i.zm()] + f[i.zp().xp()] - f[i.zm().xp()]);
   return -((fac_XX[i] * dx) + (fac_XZ[i] * dz)) * av;
 }
-
 template <bool upwinding>
-inline BoutReal Div_a_Grad_perp_FCI_structured::zflux(const Field3D& a, const Field3D& f,
-                                                      const Ind3D& i) const {
+inline BoutReal Div_a_Grad_perp_FCI::zflux(const Field3D& a, const Field3D& f,
+                                           const Ind3D& i) const {
   const auto izp = i.zp();
   const auto dz = f[izp] - f[i];
   BoutReal av = BoutNaN;
@@ -929,18 +881,38 @@ inline BoutReal Div_a_Grad_perp_FCI_structured::zflux(const Field3D& a, const Fi
 
 #if BOUT_HAS_PETSC
 struct Div_a_Grad_perp_FCI_unstructured::Impl {
+  Impl(Mesh* mesh, BoutReal rho_s0, std::shared_ptr<PetscOperators> ops,
+       std::shared_ptr<const PetscFacePointMapping> faces);
+
+  /// The grid source of the matrices that are read on first use
+  Mesh* mesh;
+  /// Length scale of the normalisation (the grid data are in metres)
+  BoutReal rho_s0;
   /// Keeps the shared cell-space mapping alive
   std::shared_ptr<PetscOperators> ops;
+  std::shared_ptr<const PetscFacePointMapping> faces;
   PetscCellToFacePointOperator grad;
   PetscCellToFacePointOperator value;
   PetscFacePointToCellOperator div;
-  /// Optional (grids written by zoidberg.unstructured): the nodes on either
-  /// side of each face point, for upwinding
-  std::optional<PetscCellToFacePointOperator> left;
-  std::optional<PetscCellToFacePointOperator> right;
-  /// Optional: cell average of the flux vector -a grad f (R and Z components)
-  std::optional<PetscFacePointToCellOperator> flowR;
-  std::optional<PetscFacePointToCellOperator> flowZ;
+  /// Read on first use with upwinding (requireUpwinding; zoidberg writes them
+  /// only with upwinding=True): reconstruction of a at each face point from
+  /// the unknown on either side
+  mutable std::optional<PetscCellToFacePointOperator> left;
+  mutable std::optional<PetscCellToFacePointOperator> right;
+  /// Read on first use with flows (requireFlows; zoidberg writes them only
+  /// with flows=True): cell average of the flux vector -a grad f (R and Z
+  /// components)
+  mutable std::optional<PetscFacePointToCellOperator> flowR;
+  mutable std::optional<PetscFacePointToCellOperator> flowZ;
+
+  /// One CSR matrix of the grid file (name_rows, ...): cells -> face points
+  /// or face points -> cells
+  PetscCellToFacePointOperator faceRows(const std::string& name) const;
+  PetscFacePointToCellOperator cellRows(const std::string& name) const;
+  /// Read dagp_us_left/right, or throw if the grid file has none
+  void requireUpwinding() const;
+  /// Read dagp_us_flowR/flowZ, or throw if the grid file has none
+  void requireFlows() const;
 
   /// Work vectors reused between calls (no PETSc allocations per call)
   struct Work {
@@ -969,8 +941,8 @@ struct Div_a_Grad_perp_FCI_unstructured::Impl {
   /// call. The matrices are not modified after the constructor, so the
   /// kernel is made once.
   struct Kernel {
-    /// All matrices MPIAIJ, flows with the columns of div; otherwise the
-    /// batch call uses the PETSc path
+    /// Flows with the columns of div; otherwise the batch call uses the
+    /// PETSc path
     bool usable{false};
     bout::petsc::UniqueVec grad_in, value_in, div_in;
     /// Face gradients (four per face point) and matrix output (four per cell)
@@ -1156,11 +1128,13 @@ Field3D unpackInterleaved(const PetscCellMappingPtr& mapping, const PetscScalar*
 struct Div_a_Grad_perp_FCI_unstructured::Impl {};
 #endif
 
-std::shared_ptr<Div_a_Grad_perp_FCI>
+std::map<Mesh*, std::weak_ptr<Div_a_Grad_perp_FCI_unstructured>>
+    Div_a_Grad_perp_FCI_unstructured::op_cache;
+std::shared_ptr<Div_a_Grad_perp_FCI_unstructured>
 Div_a_Grad_perp_FCI_unstructured::create(Mesh* mesh, BoutReal rho_s0) {
   if (auto search = Div_a_Grad_perp_FCI_unstructured::op_cache.find(mesh);
       search != Div_a_Grad_perp_FCI_unstructured::op_cache.end()) {
-    if (std::shared_ptr<Div_a_Grad_perp_FCI> spt = search->second.lock()) {
+    if (auto spt = search->second.lock()) {
       return spt;
     }
     output_warn.write("\tPreformance Warning: DIV_A_GRAD_PERP needs to be re-created!\n");
@@ -1194,63 +1168,100 @@ Div_a_Grad_perp_FCI_unstructured::Div_a_Grad_perp_FCI_unstructured(Mesh* mesh,
       }
     }
   }
-  // Same inode setting as the cell space (see PetscIndexMapping::noInodes)
-  const auto faces = std::make_shared<const PetscFacePointMapping>(
-      n_facepoints, local_facepoints, cells->noInodes());
-
-  // Columns of the cell-space matrices are stored cell numbers; grids may
-  // omit the parallel-boundary virtual cells (numbered last), so ncols can
-  // be smaller than the cell space. Face-point columns must match exactly.
-  // Each matrix has a row for every face point or cell (assembleFromCSR
-  // would leave rows beyond the rows array empty), is a consistent CSR
-  // matrix, and has its columns in [0, ncols). Only the rows of this rank are
-  // read (readLocalCSR); all ranks fail together.
-  // The matrices are made one at a time, so that the rows of only one are in
-  // memory.
-  const int n_cells = static_cast<int>(cells->globalSize());
-  const auto read = [&](const std::string& name, int max_ncols, bool exact, int n_rows,
-                        const std::string& n_rows_name,
-                        const PetscIndexMapping& row_mapping) {
-    const int ncols = meshGetInt(mesh, name + "_ncols");
-    if (ncols > max_ncols or (exact and ncols != max_ncols)) {
-      throw BoutException("{}_ncols = {} does not match the grid ({})", name, ncols,
-                          max_ncols);
-    }
-    return bout::petsc::readLocalCSR(
-        mesh, bout::petsc::CSRSpec{name, n_rows, n_rows_name, ncols, name + "_ncols"},
-        row_mapping.localStoredIndices());
-  };
-  // Cells of the matrix -> face points
-  const auto face_rows = [&](const std::string& name, int max_ncols, bool exact) {
-    return PetscCellToFacePointOperator(
-        faces, cells,
-        read(name, max_ncols, exact, n_facepoints, "dagp_us_n_facepoints", *faces));
-  };
-  // Face points -> cells
-  const auto cell_rows = [&](const std::string& name, int max_ncols, bool exact) {
-    return PetscFacePointToCellOperator(
-        cells, faces, read(name, max_ncols, exact, n_cells, "total_cells", *cells));
-  };
-
-  // The grid data are in metres; convert to normalised units as the
-  // structured operator does (its volume is divided by rho_s0^2)
-  impl = std::make_unique<Impl>(
-      Impl{ops, face_rows("dagp_us_gradp", n_cells, false),
-           face_rows("dagp_us_value", n_cells, false),
-           cell_rows("dagp_us_div", n_facepoints, true) * SQ(rho_s0), std::nullopt,
-           std::nullopt, std::nullopt, std::nullopt, std::nullopt});
+  // Same mesh kind as the cell space: inode setting and index check (see
+  // PetscIndexMapping::noInodes and buildPermutation)
+  impl = std::make_unique<Impl>(mesh, rho_s0, ops,
+                                std::make_shared<const PetscFacePointMapping>(
+                                    n_facepoints, local_facepoints, cells->noInodes()));
   impl->single_pass = single_pass;
+}
 
-  if (mesh->sourceHasVar("dagp_us_left_rows")) {
-    impl->left.emplace(face_rows("dagp_us_left", n_cells, false));
-    impl->right.emplace(face_rows("dagp_us_right", n_cells, false));
+// The grid data are in metres; convert to normalised units as the structured
+// operator does (its volume is divided by rho_s0^2). The matrices are made one
+// at a time, so that the rows of only one are in memory.
+Div_a_Grad_perp_FCI_unstructured::Impl::Impl(
+    Mesh* mesh, BoutReal rho_s0, std::shared_ptr<PetscOperators> ops,
+    std::shared_ptr<const PetscFacePointMapping> faces)
+    : mesh(mesh), rho_s0(rho_s0), ops(std::move(ops)), faces(std::move(faces)),
+      grad(faceRows("dagp_us_gradp")), value(faceRows("dagp_us_value")),
+      div(cellRows("dagp_us_div") * SQ(rho_s0)) {}
+
+// Columns of the cell-space matrices are stored cell numbers; grids may omit
+// the parallel-boundary virtual cells (numbered last), so ncols can be smaller
+// than the cell space. Face-point columns must match exactly. Each matrix has
+// a row for every face point or cell (assembleFromCSR would leave rows beyond
+// the rows array empty), is a consistent CSR matrix, and has its columns in
+// [0, ncols). Only the rows of this rank are read (readLocalCSR); all ranks
+// fail together.
+namespace {
+bout::petsc::LocalCSR readDagpMatrix(Mesh* mesh, const std::string& name, int max_ncols,
+                                     bool exact, int n_rows,
+                                     const std::string& n_rows_name,
+                                     const PetscIndexMapping& row_mapping) {
+  const int ncols = meshGetInt(mesh, name + "_ncols");
+  if (ncols > max_ncols or (exact and ncols != max_ncols)) {
+    throw BoutException("{}_ncols = {} does not match the grid ({})", name, ncols,
+                        max_ncols);
   }
-  if (mesh->sourceHasVar("dagp_us_flowR_rows")) {
-    // Flux vector in normalised units: one length scale (rho_s0) fewer
-    // than the divergence
-    impl->flowR.emplace(cell_rows("dagp_us_flowR", n_facepoints, true) * rho_s0);
-    impl->flowZ.emplace(cell_rows("dagp_us_flowZ", n_facepoints, true) * rho_s0);
+  return bout::petsc::readLocalCSR(
+      mesh, bout::petsc::CSRSpec{name, n_rows, n_rows_name, ncols, name + "_ncols"},
+      row_mapping.localStoredIndices());
+}
+} // namespace
+
+PetscCellToFacePointOperator
+Div_a_Grad_perp_FCI_unstructured::Impl::faceRows(const std::string& name) const {
+  const auto& cells = ops->cellMapping();
+  return PetscCellToFacePointOperator(
+      faces, cells,
+      readDagpMatrix(mesh, name, static_cast<int>(cells->globalSize()), false,
+                     static_cast<int>(faces->globalSize()), "dagp_us_n_facepoints",
+                     *faces));
+}
+
+PetscFacePointToCellOperator
+Div_a_Grad_perp_FCI_unstructured::Impl::cellRows(const std::string& name) const {
+  const auto& cells = ops->cellMapping();
+  return PetscFacePointToCellOperator(
+      cells, faces,
+      readDagpMatrix(mesh, name, static_cast<int>(faces->globalSize()), true,
+                     static_cast<int>(cells->globalSize()), "total_cells", *cells));
+}
+
+void Div_a_Grad_perp_FCI_unstructured::Impl::requireUpwinding() const {
+  if (left and right) {
+    return;
   }
+  for (const char* name : {"dagp_us_left_rows", "dagp_us_right_rows"}) {
+    if (not mesh->sourceHasVar(name)) {
+      throw BoutException(
+          "Upwinding on unstructured meshes needs {:s} in the grid file; regenerate "
+          "the grid with zoidberg's build_grid_data(..., upwinding=True)",
+          name);
+    }
+  }
+  left.emplace(faceRows("dagp_us_left"));
+  right.emplace(faceRows("dagp_us_right"));
+}
+
+void Div_a_Grad_perp_FCI_unstructured::Impl::requireFlows() const {
+  if (flowR and flowZ) {
+    return;
+  }
+  for (const char* name : {"dagp_us_flowR_rows", "dagp_us_flowZ_rows"}) {
+    if (not mesh->sourceHasVar(name)) {
+      throw BoutException(
+          "The flows of Div_a_Grad_perp_FCI_unstructured need {:s} in the grid file; "
+          "regenerate the grid with zoidberg's build_grid_data(..., flows=True)",
+          name);
+    }
+  }
+  // Flux vector in normalised units: one length scale (rho_s0) fewer than
+  // the divergence
+  flowR.emplace(cellRows("dagp_us_flowR") * rho_s0);
+  flowZ.emplace(cellRows("dagp_us_flowZ") * rho_s0);
+  // The batch kernel checks the ghosts of the flows: made again
+  kernel.reset();
 }
 
 void Div_a_Grad_perp_FCI_unstructured::Impl::gradient(const Field3D& f) const {
@@ -1280,10 +1291,7 @@ Field3D Div_a_Grad_perp_FCI_unstructured::Impl::fromGradient(const Field3D& a,
 
   auto& a_face = w.a_face;
   if (upwinding) {
-    if (not(left and right)) {
-      throw BoutException("Upwinding on unstructured meshes needs dagp_us_left/right "
-                          "in the grid file (regenerate with zoidberg.unstructured)");
-    }
+    requireUpwinding();
     // As in the structured operator, take a from the side with the larger f
     // (where the diffusive flux comes from). The face gradient S.grad f is
     // positive if f increases towards the right node. The value is the
@@ -1315,15 +1323,11 @@ Field3D Div_a_Grad_perp_FCI_unstructured::Impl::fromGradient(const Field3D& a,
   BOUT_DO_PETSC(VecPointwiseMult(flux.raw(), a_face.raw(), grad_face.raw()));
 
   if (flow_R != nullptr) {
-    if (flowR and flowZ) {
-      flowR->apply(flux, w.cells_out);
-      *flow_R = unpackCells(w.cells_out, f);
-      flowZ->apply(flux, w.cells_out);
-      *flow_Z = unpackCells(w.cells_out, f);
-    } else {
-      *flow_R = zeroFrom(f);
-      *flow_Z = zeroFrom(f);
-    }
+    requireFlows();
+    flowR->apply(flux, w.cells_out);
+    *flow_R = unpackCells(w.cells_out, f);
+    flowZ->apply(flux, w.cells_out);
+    *flow_Z = unpackCells(w.cells_out, f);
     flow_R->setRegion("RGN_NOBNDRY");
     flow_Z->setRegion("RGN_NOBNDRY");
   }
@@ -1348,7 +1352,25 @@ Field3D Div_a_Grad_perp_FCI_unstructured::operator()(const Field3D& a, const Fie
 std::vector<Field3D> Div_a_Grad_perp_FCI_unstructured::apply(
     const std::vector<Term>& terms, std::vector<Field3D>* flow_x,
     std::vector<Field3D>* flow_z, bool upwinding) const {
-  prepareBatch(terms, flow_x, flow_z);
+  if ((flow_x == nullptr) != (flow_z == nullptr)) {
+    throw BoutException("Div_a_Grad_perp_FCI_unstructured::apply: pass both flow "
+                        "vectors or none");
+  }
+  for (const auto& term : terms) {
+    if (term.f == nullptr) {
+      throw BoutException("Div_a_Grad_perp_FCI_unstructured::apply: term without f");
+    }
+  }
+  // The optional matrices are read on first use (throws if not in the grid)
+  if (upwinding) {
+    impl->requireUpwinding();
+  }
+  if (flow_x != nullptr) {
+    impl->requireFlows();
+    // One fresh flow field per term
+    flow_x->assign(terms.size(), Field3D{});
+    flow_z->assign(terms.size(), Field3D{});
+  }
   if (impl->single_pass and not upwinding and impl->currentKernel().usable) {
     return impl->applySinglePass(terms, flow_x, flow_z);
   }
@@ -1376,27 +1398,18 @@ std::vector<Field3D> Div_a_Grad_perp_FCI_unstructured::apply(
 
 const Div_a_Grad_perp_FCI_unstructured::Impl::Kernel&
 Div_a_Grad_perp_FCI_unstructured::Impl::currentKernel() const {
-  std::vector<Mat> mats{grad.raw(), value.raw(), div.raw()};
-  if (flowR and flowZ) {
-    mats.push_back(flowR->raw());
-    mats.push_back(flowZ->raw());
-  }
   if (kernel) {
     return *kernel;
   }
   kernel.emplace();
-  kernel->usable = true;
-  for (Mat mat : mats) {
-    PetscBool is_mpiaij{PETSC_FALSE};
-    BOUT_DO_PETSC(PetscObjectTypeCompare(reinterpret_cast<PetscObject>(mat), MATMPIAIJ,
-                                         &is_mpiaij));
-    kernel->usable = kernel->usable and is_mpiaij == PETSC_TRUE;
-  }
-  // The flows read the fluxes with the ghosts of div (zoidberg writes div,
-  // flowR and flowZ with one pattern)
-  int usable = kernel->usable ? 1 : 0;
-  for (std::size_t m = 3; usable == 1 and m < mats.size(); ++m) {
-    usable = sameGhosts(div.raw(), mats[m]) ? 1 : 0;
+  // All matrices are MPIAIJ (PetscOperator). The flows (if read; reading
+  // them makes the kernel again) read the fluxes with the ghosts of div
+  // (zoidberg writes div, flowR and flowZ with one pattern)
+  int usable = 1;
+  if (flowR and flowZ) {
+    usable = sameGhosts(div.raw(), flowR->raw()) and sameGhosts(div.raw(), flowZ->raw())
+                 ? 1
+                 : 0;
   }
   // The same path on every rank
   MPI_Allreduce(MPI_IN_PLACE, &usable, 1, MPI_INT, MPI_MIN, BoutComm::get());
@@ -1419,7 +1432,8 @@ std::vector<Field3D> Div_a_Grad_perp_FCI_unstructured::Impl::applySinglePass(
     std::vector<Field3D>* flow_z) const {
   const auto& cells = ops->cellMapping();
   auto& k = *kernel;
-  const bool flows = flow_x != nullptr and flowR and flowZ;
+  // The flows were read before (requireFlows in apply)
+  const bool flows = flow_x != nullptr;
   std::vector<Field3D> result(terms.size());
   // Up to four terms at a time: their f (each distinct f once) and a
   for (std::size_t first = 0; first < terms.size(); first += interleave) {
@@ -1463,14 +1477,6 @@ std::vector<Field3D> Div_a_Grad_perp_FCI_unstructured::Impl::applySinglePass(
     if (flows) {
       unpack(flowR->raw(), *k.div_in, *flow_x);
       unpack(flowZ->raw(), *k.div_in, *flow_z);
-    }
-  }
-  if (flow_x != nullptr and not flows) {
-    for (std::size_t t = 0; t < terms.size(); ++t) {
-      (*flow_x)[t] = zeroFrom(*terms[t].f);
-      (*flow_z)[t] = zeroFrom(*terms[t].f);
-      (*flow_x)[t].setRegion("RGN_NOBNDRY");
-      (*flow_z)[t].setRegion("RGN_NOBNDRY");
     }
   }
   return result;

@@ -150,7 +150,42 @@ FCIMap::FCIMap(Mesh& mesh, [[maybe_unused]] const Coordinates::FieldMetric& dy,
   }
 
   if (not unstructured) {
-    calcCornerWeights(xt_prime, zt_prime);
+    // Cell corners
+    Field3D xt_prime_corner{emptyFrom(xt_prime)};
+    Field3D zt_prime_corner{emptyFrom(zt_prime)};
+
+    BOUT_FOR(i, xt_prime_corner.getRegion("RGN_NOBNDRY")) {
+      // Point interpolated from (x+1/2, z+1/2)
+
+      // Cache the offsets
+      auto i_xplus = i.xp();
+      auto i_zplus = i.zp();
+      auto i_xzplus = i_zplus.xp();
+
+      if ((xt_prime[i] < 0.0) || (xt_prime[i_xplus] < 0.0) || (xt_prime[i_xzplus] < 0.0)
+          || (xt_prime[i_zplus] < 0.0)) {
+        // Hit a boundary
+        corner_boundary_mask(i.x(), i.y(), i.z()) = true;
+
+        xt_prime_corner[i] = -1.0;
+        zt_prime_corner[i] = -1.0;
+      } else {
+        xt_prime_corner[i] =
+            0.25
+            * (xt_prime[i] + xt_prime[i_xplus] + xt_prime[i_zplus] + xt_prime[i_xzplus]);
+
+        zt_prime_corner[i] =
+            0.25
+            * (zt_prime[i] + zt_prime[i_xplus] + zt_prime[i_zplus] + zt_prime[i_xzplus]);
+      }
+    }
+
+    interp_corner->setMask(corner_boundary_mask);
+
+    {
+      TRACE("FCImap: calculating corner weights");
+      interp_corner->calcWeights(xt_prime_corner, zt_prime_corner);
+    }
 
     TRACE("FCImap: calculating weights");
     interp->calcWeights(xt_prime, zt_prime);
@@ -253,45 +288,6 @@ FCIMap::FCIMap(Mesh& mesh, [[maybe_unused]] const Coordinates::FieldMetric& dy,
   region_no_boundary = region_no_boundary.mask(to_remove);
 
   interp->setRegion(region_no_boundary);
-}
-
-void FCIMap::calcCornerWeights(const Field3D& xt_prime, const Field3D& zt_prime) {
-  // Cell corners
-  Field3D xt_prime_corner{emptyFrom(xt_prime)};
-  Field3D zt_prime_corner{emptyFrom(zt_prime)};
-
-  BOUT_FOR(i, xt_prime_corner.getRegion("RGN_NOBNDRY")) {
-    // Point interpolated from (x+1/2, z+1/2)
-
-    // Cache the offsets
-    auto i_xplus = i.xp();
-    auto i_zplus = i.zp();
-    auto i_xzplus = i_zplus.xp();
-
-    if ((xt_prime[i] < 0.0) || (xt_prime[i_xplus] < 0.0) || (xt_prime[i_xzplus] < 0.0)
-        || (xt_prime[i_zplus] < 0.0)) {
-      // Hit a boundary
-      corner_boundary_mask(i.x(), i.y(), i.z()) = true;
-
-      xt_prime_corner[i] = -1.0;
-      zt_prime_corner[i] = -1.0;
-    } else {
-      xt_prime_corner[i] =
-          0.25
-          * (xt_prime[i] + xt_prime[i_xplus] + xt_prime[i_zplus] + xt_prime[i_xzplus]);
-
-      zt_prime_corner[i] =
-          0.25
-          * (zt_prime[i] + zt_prime[i_xplus] + zt_prime[i_zplus] + zt_prime[i_xzplus]);
-    }
-  }
-
-  interp_corner->setMask(corner_boundary_mask);
-
-  {
-    TRACE("FCImap: calculating corner weights");
-    interp_corner->calcWeights(xt_prime_corner, zt_prime_corner);
-  }
 }
 
 Field3D FCIMap::integrate(Field3D& f) const {

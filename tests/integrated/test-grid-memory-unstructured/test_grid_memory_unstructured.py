@@ -3,8 +3,8 @@
 # The CSR matrices of the grid (dagp_us_* and k2_*) are the largest arrays of
 # the file. A rank needs only the entries of the rows it owns, so its memory
 # for them has to fall with the number of ranks, and it must not hold the
-# arrays of the whole grid. The test makes a grid like US_slab_y_64 (48 nodes
-# per plane, 64 planes; the arrays are 33 MiB of 37 MB) and the same grid
+# arrays of the whole grid. The test makes a slab grid (48 nodes per plane,
+# 64 planes; the arrays are 33 MiB of 37 MB) and the same grid
 # without the dagp_us_* and k2_* arrays, runs both on 2 ranks and reads the
 # resident memory of each rank from /proc/self/status after each step of the
 # setup of the operators (test_grid_memory_unstructured.cxx):
@@ -19,10 +19,8 @@
 #   them. The memory that the operators need (the PETSc matrices, about
 #   3 S / ranks) is printed, but it is not compared.
 #
-# The limit for both is 1/4 S. Measured, with the arrays read in full, the
-# first (start-up) is 1 S before the lazy reading of GRID-MEM-2 (0.03 S after),
-# and the second 0.97 S before the reading of the rows of the rank only (0 to
-# 0.08 S after).
+# The limit for both is 1/4 S; a rank that reads the arrays in full needs
+# about 1 S.
 # Linux only (glibc): the memory is read from /proc/self/status, and malloc_trim
 # returns it.
 
@@ -69,7 +67,7 @@ def is_matrix(name):
 
 
 def make_grids(full, stripped):
-    """US_slab_y_64 and the same grid without its matrices. Returns the size
+    """The slab grid and the same grid without its matrices. Returns the size
     of the matrices in bytes"""
     pol = UnstructuredPoloidalGrid.slab(
         6,

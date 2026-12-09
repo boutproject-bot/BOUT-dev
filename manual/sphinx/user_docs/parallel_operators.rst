@@ -278,25 +278,26 @@ Boundary fluxes, K2 and the operator cache
 
 ``Parallel::Div_par_K_Grad_par(K, f, bndry_flux)`` and the assembled
 ``Div_par_Grad_par`` evaluate the half-step fluxes on each leg. A leg that
-ends on a parallel boundary appears in only one of the two half-operators, so
-it is weighted 2 there and the full flux through the boundary face enters.
-``Div_par_K_Grad_par`` with ``bndry_flux = false`` (the default is ``true``)
-sets this flux to zero instead (for models whose sheath boundary condition
-removes it separately); ``Div_par_Grad_par`` always includes it. Before this
-weighting the boundary flux entered with half its value, so results with a
-non-zero gradient at parallel boundaries differ from those of earlier
-versions.
+ends on a parallel boundary appears in only one of the two half-operators. On
+unstructured meshes it is weighted 2 there, so that the full flux through the
+boundary face enters; on structured meshes all legs have weight 1, and half
+of the boundary flux enters. ``Div_par_K_Grad_par`` with
+``bndry_flux = false`` (the default is ``true``) sets this flux to zero
+instead (for models whose sheath boundary condition removes it separately);
+``Div_par_Grad_par`` always includes it.
 
 If the grid file contains the matrices ``k2_forward_*`` and
 ``k2_backward_*`` (written by zoidberg, by default for unstructured grids
 whose unknowns are the dual-cell centroids),
 ``Parallel::Div_minus_k2`` and ``Div_plus_k2`` hold a flux-reconstructed
 conservative divergence, used instead of ``Div_minus`` / ``Div_plus`` by
-``Div_par_K_Grad_par_k2`` and ``Div_par_Grad_par_k2`` (``hasK2()``). They
+``Div_par_K_Grad_par_k2`` (``hasK2()``). They
 are read only on first use, by the first call of ``hasK2()`` or of a K2
 operator (e.g. ``conduction_method = PetscOperatorK2``), so that runs that do
 not use them never read or assemble them; their consistency with the grid is
-checked then. This first use is collective and must happen on all
+checked then. They need the grid variables ``k2_version``, ``dy`` and
+``g_22`` (zoidberg writes them); a grid without one of them stops with an
+error that names it. This first use is collective and must happen on all
 processors, as every operator application. A failed load is remembered: later
 calls throw the same error without reading the matrices again, and
 ``Div_minus_k2`` / ``Div_plus_k2`` stay unset. ``hasK2()`` is not thread-safe

@@ -95,9 +95,23 @@ TEST_F(PetscMappingTest, not_a_permutation) {
   const Field3D forward_cell_number{-1.0};
   const Field3D backward_cell_number{-1.0};
 
+  // Checked on unstructured meshes only
   EXPECT_THROW(
-      PetscCellMapping(cell_number, forward_cell_number, backward_cell_number, 2),
+      PetscCellMapping(cell_number, forward_cell_number, backward_cell_number, 2, true),
       BoutException);
+}
+
+TEST_F(PetscMappingTest, structured_no_permutation_check) {
+  // On structured meshes the stored indices are not checked to be a
+  // permutation, and a negative size is not refused
+  Field3D cell_number{-1.0};
+  cell_number(1, 1, 0) = 0;
+  cell_number(0, 1, 1) = 0;
+  const Field3D forward_cell_number{-1.0};
+  const Field3D backward_cell_number{-1.0};
+  EXPECT_NO_THROW(
+      PetscCellMapping(cell_number, forward_cell_number, backward_cell_number, 2));
+  EXPECT_NO_THROW(PetscLegMapping(-1, {}));
 }
 
 TEST_F(PetscMappingTest, negative_stored_index) {
@@ -111,7 +125,7 @@ TEST_F(PetscMappingTest, negative_stored_index) {
   const std::string expected = "not a permutation of [0, 2)";
 #endif
   try {
-    PetscLegMapping mapping(2, {-1, 0});
+    PetscLegMapping mapping(2, {-1, 0}, true);
     FAIL() << "No exception";
   } catch (const BoutException& e) {
     const std::string what = e.what();
@@ -123,7 +137,7 @@ TEST_F(PetscMappingTest, negative_global_size) {
   // -1 is PETSC_DECIDE to MatSetSizes: the size would be taken from the local
   // sizes and the permutation check skipped. It is refused with its own message
   try {
-    PetscLegMapping mapping(-1, {});
+    PetscLegMapping mapping(-1, {}, true);
     FAIL() << "No exception";
   } catch (const BoutException& e) {
     const std::string what = e.what();
@@ -152,6 +166,8 @@ class RecordingSource : public GridDataSource {
 public:
   std::map<std::string, std::vector<int>> ints;
   std::map<std::string, std::vector<BoutReal>> reals;
+  std::map<std::string, int> scalars;
+  std::map<std::string, Field3D> fields;
   /// Does the source tell the size of its arrays (like GridFile)? If not
   /// (like GridFromOptions) the arrays are read in full
   bool know_shape{true};
@@ -164,7 +180,8 @@ public:
   std::vector<std::string> full;
 
   bool hasVar(const std::string& name) const override {
-    return ints.contains(name) or reals.contains(name);
+    return ints.contains(name) or reals.contains(name) or scalars.contains(name)
+           or fields.contains(name);
   }
   std::vector<int> getShape(const std::string& name) const override {
     if (not know_shape) {
@@ -181,13 +198,23 @@ public:
   bool get(Mesh*, std::string&, const std::string&, const std::string&) override {
     return false;
   }
-  bool get(Mesh*, int&, const std::string&, int) override { return false; }
+  bool get(Mesh*, int& var, const std::string& name, int) override {
+    if (not scalars.contains(name)) {
+      return false;
+    }
+    var = scalars.at(name);
+    return true;
+  }
   bool get(Mesh*, BoutReal&, const std::string&, BoutReal) override { return false; }
   bool get(Mesh*, Field2D&, const std::string&, BoutReal, CELL_LOC) override {
     return false;
   }
-  bool get(Mesh*, Field3D&, const std::string&, BoutReal, CELL_LOC) override {
-    return false;
+  bool get(Mesh*, Field3D& var, const std::string& name, BoutReal, CELL_LOC) override {
+    if (not fields.contains(name)) {
+      return false;
+    }
+    var = fields.at(name);
+    return true;
   }
   bool get(Mesh*, FieldPerp&, const std::string&, BoutReal, CELL_LOC) override {
     return false;
@@ -528,6 +555,91 @@ TEST_F(PetscOperatorTest, no_inode_routines) {
   // Operators made from existing operators
   EXPECT_EQ(0, localInodeCount((op * op).raw()));
   EXPECT_EQ(0, localInodeCount(op.transpose().raw()));
+}
+
+namespace {
+/// A grid for PetscOperators on the fixture mesh: two evolving cells, (1, 1, 0)
+/// and (1, 2, 0), and one forward leg, from the first cell to the second. The
+/// field line of the second cell has no interior forward leg. No backward legs
+class PetscOperatorsGrid {
+public:
+  explicit PetscOperatorsGrid(bool unstructured) : source(new RecordingSource) {
+    Field3D cell_number{-1.0};
+    cell_number(1, 1, 0) = 0;
+    cell_number(1, 2, 0) = 1;
+    Field3D forward_leg_interior_number{-1.0};
+    forward_leg_interior_number(1, 1, 0) = 0;
+    source->fields["cell_number"] = cell_number;
+    source->fields["forward_cell_number"] = Field3D{-1.0};
+    source->fields["backward_cell_number"] = Field3D{-1.0};
+    source->fields["forward_leg_interior_number"] = forward_leg_interior_number;
+    source->fields["forward_leg_boundary_number"] = Field3D{-1.0};
+    source->fields["backward_leg_interior_number"] = Field3D{-1.0};
+    source->fields["backward_leg_boundary_number"] = Field3D{-1.0};
+    source->scalars["total_cells"] = 2;
+    source->scalars["n_forward_legs"] = 1;
+    source->scalars["n_backward_legs"] = 0;
+    source->ints["forward_rows"] = {0, 1};
+    source->ints["forward_columns"] = {1};
+    source->reals["forward_weights"] = {1.0};
+    source->ints["backward_rows"] = {0};
+    source->ints["backward_columns"] = {};
+    source->reals["backward_weights"] = {};
+    if (unstructured) {
+      // No wall nodes
+      Field3D wall_node{-1.0};
+      BOUT_FOR_SERIAL(i, wall_node.getRegion("RGN_NOBNDRY")) { wall_node[i] = 0.0; }
+      source->scalars["unstructured"] = 1;
+      source->scalars["wall_layout"] = 1;
+      source->fields["wall_node"] = wall_node;
+    }
+    auto* fake_mesh = static_cast<FakeMesh*>(bout::globals::mesh);
+    fake_mesh->setGridDataSource(source);
+    if (unstructured) {
+      fake_mesh->createWallBoundaries();
+    }
+  }
+  RecordingSource* source; ///< Owned by the mesh
+};
+} // namespace
+
+// The checks of the forward_rows size depend on the mesh kind: on structured
+// meshes rows beyond the end of the array are empty
+TEST_F(PetscOperatorTest, forward_rows_size_structured) {
+  const PetscOperatorsGrid grid(false);
+  grid.source->ints["forward_rows"] = {0};
+  const PetscOperators ops(bout::globals::mesh);
+  EXPECT_NO_THROW(ops.forward());
+}
+
+TEST_F(PetscOperatorTest, forward_rows_size_unstructured) {
+  const PetscOperatorsGrid grid(true);
+  grid.source->ints["forward_rows"] = {0};
+  const PetscOperators ops(bout::globals::mesh);
+  EXPECT_THROW(ops.forward(), BoutException);
+}
+
+// Points whose field line has no interior forward leg: NaN on structured
+// meshes (to be set by a boundary condition), zero on unstructured meshes
+TEST_F(PetscOperatorTest, compute_yup_without_leg) {
+  for (const bool unstructured : {false, true}) {
+    const PetscOperatorsGrid grid(unstructured);
+    const PetscOperators ops(bout::globals::mesh);
+    Field3D f{0.0};
+    f(1, 1, 0) = 3.0;
+    f(1, 2, 0) = 5.0;
+    f.splitParallelSlices();
+    f.yup() = 0.0;
+    f.ydown() = 0.0;
+
+    const Field3D yup = ops.computeYup(f);
+    EXPECT_EQ(5.0, yup(1, 2, 0)) << "unstructured " << unstructured;
+    if (unstructured) {
+      EXPECT_EQ(0.0, yup(1, 3, 0));
+    } else {
+      EXPECT_TRUE(std::isnan(yup(1, 3, 0))) << yup(1, 3, 0);
+    }
+  }
 }
 
 #endif // BOUT_HAS_PETSC

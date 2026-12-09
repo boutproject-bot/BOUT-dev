@@ -173,7 +173,6 @@ int main(int argc, char** argv) {
         Field3D flow;
         dump["k2_div_bndry"] = par->Div_par_K_Grad_par_k2(K, f, true);
         dump["k2_div_nobndry"] = par->Div_par_K_Grad_par_k2(K, f, false);
-        dump["k2_laplace_par"] = par->Div_par_Grad_par_k2(f);
         dump["k2_div_mod"] = Div_par_K_Grad_par_mod(
             K, f, flow, true, bout::ConductionMethod::PetscOperatorK2);
         dump["k2_div_variable"] = par->Div_par_K_Grad_par_k2(Kv, g, false);

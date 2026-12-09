@@ -207,8 +207,21 @@ void Solver::setModel(PhysicsModel* m) {
  * Add fields
  **************************************************************************/
 
+namespace {
+/// Evolved or constrained 2D variables are not supported on unstructured
+/// meshes (their Dirichlet wall nodes are handled for Field3D only)
+void refuseUnstructured2D(Mesh* mesh, const std::string& name) {
+  if (mesh->isUnstructured()) {
+    throw BoutException("Evolving the 2D variable '{:s}' is not supported on "
+                        "unstructured meshes: evolve a Field3D",
+                        name);
+  }
+}
+} // namespace
+
 void Solver::add(Field2D& v, const std::string& name, const std::string& description) {
   TRACE("Adding 2D field: Solver::add({:s})", name);
+  refuseUnstructured2D(v.getMesh(), name);
 
 #if CHECK > 0
   if (varAdded(name)) {
@@ -332,6 +345,7 @@ void Solver::add(Field3D& v, const std::string& name, const std::string& descrip
 
 void Solver::add(Vector2D& v, const std::string& name, const std::string& description) {
   TRACE("Adding 2D vector: Solver::add({:s})", name);
+  refuseUnstructured2D(v.x.getMesh(), name);
 
   if (varAdded(name)) {
     throw BoutException("Variable '{:s}' already added to Solver", name);
@@ -521,6 +535,7 @@ void Solver::applyQueuedJacobianPatterns(Mat Jfd) const {
 
 void Solver::constraint(Field2D& v, Field2D& C_v, std::string name) {
   TRACE("Constrain 2D scalar: Solver::constraint({:s})", name);
+  refuseUnstructured2D(v.getMesh(), name);
 
   if (name.empty()) {
     throw BoutException("ERROR: Constraint requested for variable with empty name\n");
@@ -1687,22 +1702,23 @@ void Solver::post_rhs(BoutReal UNUSED(t)) {
 #endif
 }
 
-void Solver::zeroWallNodeDerivs() {
-  // Dirichlet wall nodes inside the x range (unstructured grids with
-  // wall_layout = 1) are evolved variables set by their boundary condition:
-  // keep them constant
-  for (const auto& f : f2d) {
-    if (!f.constraint && f.var->getMesh()->wallLayout() == 1) {
-      BOUT_FOR(i, f.var->getMesh()->getRegion2D("RGN_WALL_NODES")) {
-        (*f.F_var)[i] = 0.0;
-      }
-    }
+namespace {
+/// Zero @p f at the Dirichlet wall nodes inside the x range (unstructured
+/// meshes, see Mesh::createWallBoundaries)
+void zeroWallNodes(Field3D& f) {
+  if (f.getMesh()->isUnstructured()) {
+    BOUT_FOR(i, f.getRegion("RGN_WALL_NODES")) { f[i] = 0.0; }
   }
+}
+} // namespace
+
+void Solver::zeroWallNodeDerivs() {
+  // Dirichlet wall nodes are evolved variables set by their boundary
+  // condition: keep them constant (Field2D are not evolved on unstructured
+  // meshes, see add)
   for (const auto& f : f3d) {
-    if (!f.constraint && f.var->getMesh()->wallLayout() == 1) {
-      BOUT_FOR(i, f.var->getMesh()->getRegion3D("RGN_WALL_NODES")) {
-        (*f.F_var)[i] = 0.0;
-      }
+    if (!f.constraint) {
+      zeroWallNodes(*f.F_var);
     }
   }
 }
@@ -1754,10 +1770,6 @@ void Solver::calculate_mms_error(BoutReal t) {
     *(f.MMS_err) = *(f.var) - solution;
     // Wall nodes are not part of the solution (set by their boundary
     // condition)
-    if (f.var->getMesh()->wallLayout() == 1) {
-      BOUT_FOR(i, f.var->getMesh()->getRegion3D("RGN_WALL_NODES")) {
-        (*f.MMS_err)[i] = 0.0;
-      }
-    }
+    zeroWallNodes(*f.MMS_err);
   }
 }
