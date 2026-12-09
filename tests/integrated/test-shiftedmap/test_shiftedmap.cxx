@@ -137,6 +137,12 @@ int main(int argc, char** argv) {
         dump["dagp"] = (*dagp)(a, g, flow_xlow, flow_zlow, false);
         dump["dagp_flow_xlow"] = flow_xlow;
         dump["dagp_upwind"] = (*dagp)(a, g, true);
+        // The other scales of the bound on the correction for skewed faces
+        using Scale = FV::Div_a_Grad_perp_FCI_shiftedmap::Scale;
+        const auto& list = dynamic_cast<const FV::Div_a_Grad_perp_FCI_shiftedmap&>(*dagp);
+        dump["dagp_logarithm"] = list(a, g, nullptr, false, Scale::logarithm);
+        dump["dagp_signed"] = list(a, g, nullptr, false, Scale::signed_);
+        dump["dagp_none"] = list(a, g, nullptr, false, Scale::none);
       } else {
         // The field-aligned form: without parallel slices the operator
         // transforms to field-aligned coordinates itself

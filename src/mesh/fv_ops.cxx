@@ -876,8 +876,8 @@ Div_a_Grad_perp_FCI_shiftedmap::Div_a_Grad_perp_FCI_shiftedmap(Mesh* mesh,
                        .withDefault(1.0);
       skew_smooth = options["skew_smooth"]
                         .doc("Allowance of the bound for skewed faces where the "
-                             "two-point flow is small, relative to the harmonic "
-                             "mean of the field")
+                             "two-point flow is small, relative to the size of the "
+                             "field (harmonic mean of |f| for positive fields)")
                         .withDefault(1.0);
     }
     return;
@@ -914,11 +914,21 @@ Field3D Div_a_Grad_perp_FCI_shiftedmap::operator()(const Field3D& a, const Field
   return apply(a, f, nullptr, upwinding);
 }
 
+Field3D Div_a_Grad_perp_FCI_shiftedmap::operator()(const Field3D& a, const Field3D& f,
+                                                   Field3D* flow_xlow, bool upwinding,
+                                                   Scale scale) const {
+  if (flow_xlow != nullptr) {
+    *flow_xlow = zeroFrom(f);
+  }
+  return apply(a, f, flow_xlow, upwinding, scale);
+}
+
 Field3D Div_a_Grad_perp_FCI_shiftedmap::apply(const Field3D& a_in, const Field3D& f_in,
-                                              Field3D* flow_xlow, bool upwinding) const {
+                                              Field3D* flow_xlow, bool upwinding,
+                                              Scale scale) const {
   ASSERT1_FIELDS_COMPATIBLE(a_in, f_in);
   if (not face_coefs.empty()) {
-    return applyFaces(a_in, f_in, flow_xlow, upwinding);
+    return applyFaces(a_in, f_in, flow_xlow, upwinding, scale);
   }
   const auto* map = radialMap(mesh);
   Coordinates* coord = f_in.getCoordinates();
@@ -972,8 +982,8 @@ Field3D Div_a_Grad_perp_FCI_shiftedmap::apply(const Field3D& a_in, const Field3D
 }
 
 Field3D Div_a_Grad_perp_FCI_shiftedmap::applyFaces(const Field3D& a, const Field3D& f,
-                                                   Field3D* flow_xlow,
-                                                   bool upwinding) const {
+                                                   Field3D* flow_xlow, bool upwinding,
+                                                   Scale scale) const {
   const auto* map = radialMap(mesh);
   const Coordinates* coord = f.getCoordinates();
 
@@ -990,9 +1000,10 @@ Field3D Div_a_Grad_perp_FCI_shiftedmap::applyFaces(const Field3D& a, const Field
   // Correction for skewed faces, from the cells around each face at the same
   // z, bounded as in the flat-cell form: C M / sqrt(M^2 + C^2), with M =
   // skew_limit sqrt(A^2 + (skew_smooth h T)^2), A the two-point term, T the
-  // face's coefficient and h the harmonic mean of |f| in the two cells
+  // face's coefficient and h the size of f in the two cells (see Scale)
+  const bool corrected = skew and scale != Scale::none;
   std::array<Field3D, 4> correction;
-  if (skew) {
+  if (corrected) {
     correction = (*skew)(f);
     for (std::size_t side = 0; side < 4; ++side) {
       BOUT_FOR_SERIAL(i, f.getRegion("RGN_NOBNDRY")) {
@@ -1003,11 +1014,15 @@ Field3D Div_a_Grad_perp_FCI_shiftedmap::applyFaces(const Field3D& a, const Field
         const BoutReal own = f[i];
         const BoutReal other = f_side[side][i];
         const BoutReal coef = face_coefs[side][i];
-        const BoutReal harmonic = 2.0 * std::abs(own) * std::abs(other)
-                                  / (std::abs(own) + std::abs(other) + 1e-300);
+        const BoutReal size =
+            (scale == Scale::positive)
+                ? 2.0 * std::abs(own) * std::abs(other)
+                      / (std::abs(own) + std::abs(other) + 1e-300)
+                : (scale == Scale::logarithm ? 1.0
+                                             : std::sqrt(0.5 * (SQ(own) + SQ(other))));
         const BoutReal bound =
             skew_limit
-            * std::sqrt(SQ(coef * (other - own)) + SQ(skew_smooth * harmonic * coef));
+            * std::sqrt(SQ(coef * (other - own)) + SQ(skew_smooth * size * coef));
         correction[side][i] = raw * bound / std::sqrt(SQ(bound) + SQ(raw) + 1e-300);
       }
     }
@@ -1024,7 +1039,7 @@ Field3D Div_a_Grad_perp_FCI_shiftedmap::applyFaces(const Field3D& a, const Field
       // Into the cell. With upwinding a is taken from the side with the
       // larger f, where the diffusive flux comes from
       const BoutReal gradient = face_coefs[side][i] * (f_side[side][i] - f[i])
-                                + (skew ? correction[side][i] : 0.0);
+                                + (corrected ? correction[side][i] : 0.0);
       const BoutReal into = upwinding
                                 ? gradient * ((gradient > 0) ? a_side[side][i] : a[i])
                                 : 0.5 * (a[i] + a_side[side][i]) * gradient;

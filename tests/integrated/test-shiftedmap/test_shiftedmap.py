@@ -688,7 +688,8 @@ def run_radial(name, nproc, args):
         result[var] = int(collect(var, path=name, info=False))
     if "shiftedmap" in args:
         result["flow"] = collect("dagp_flow_xlow", path=name, info=False)
-        result["dagp_upwind"] = collect("dagp_upwind", path=name, info=False)
+        for var in ("dagp_upwind", "dagp_logarithm", "dagp_signed", "dagp_none"):
+            result[var] = collect(var, path=name, info=False)
     return result
 
 
@@ -928,12 +929,13 @@ def write_faces(name, exb=False, curl=False, skew=False):
     return v
 
 
-def skew_correction(v, g, limit=1.0, smooth=1.0):
+def skew_correction(v, g, limit=1.0, smooth=1.0, scale="positive"):
     """The flat-cell form's correction for skewed faces at each z, from the
     cells around the face at that z: C M / sqrt(M^2 + C^2) with M = limit
     sqrt(A^2 + (smooth h T)^2), A the two-point term, T the coefficient and h
-    the harmonic mean of |g| in the two cells. None on faces whose stencil
-    reaches a ghost cell. Returns [face, z]."""
+    the size of g in the two cells: the harmonic mean of |g| ("positive"), 1
+    ("logarithm") or the root mean square ("signed"). None on faces whose
+    stencil reaches a ghost cell. Returns [face, z]."""
     correction = np.zeros((len(v["us_face_L"]), g.shape[1]))
     if "us_face_sptr" not in v:
         return correction
@@ -948,8 +950,12 @@ def skew_correction(v, g, limit=1.0, smooth=1.0):
             v["us_face_sw"][start[f] : start[f + 1]] @ g[around]
         )
         here, there = np.abs(g[left]), np.abs(g[right])
-        harmonic = 2 * here * there / (here + there)
-        bound = limit * np.hypot(coef * (g[right] - g[left]), smooth * harmonic * coef)
+        size = {
+            "positive": 2 * here * there / (here + there),
+            "logarithm": 1.0,
+            "signed": np.sqrt(0.5 * (here**2 + there**2)),
+        }[scale]
+        bound = limit * np.hypot(coef * (g[right] - g[left]), smooth * size * coef)
         correction[f] = raw * bound / np.hypot(bound, raw)
     return correction
 
@@ -1026,14 +1032,27 @@ def test_shiftedmap_faces():
     correction = skew_correction(v, g)
     size = np.max(np.abs(diffusion_through_faces(v, a, g, False, correction)))
     mean_over_z = skew_correction(v, g.mean(axis=1, keepdims=True))
-    for other in (None, skew_correction(v, g, limit=1e12), mean_over_z):
+    # The other scales of the bound (logarithms; velocities and potentials)
+    logarithm = skew_correction(v, g, scale="logarithm")
+    signed = skew_correction(v, g, scale="signed")
+    for other in (
+        None,
+        skew_correction(v, g, limit=1e12),
+        mean_over_z,
+        logarithm,
+        signed,
+    ):
         change = diffusion_through_faces(
             v, a, g, False, other
         ) - diffusion_through_faces(v, a, g, False, correction)
         assert np.max(np.abs(change)) > 1e-3 * size
+    runs = {}
     for upwind, var, extra, options, ranks in (
         (False, "dagp", correction, "", (1, 2)),
         (True, "dagp_upwind", correction, "", (1, 2)),
+        (False, "dagp_logarithm", logarithm, "", (1, 2)),
+        (False, "dagp_signed", signed, "", (1, 2)),
+        (False, "dagp_none", None, "", (1,)),
         (False, "dagp", None, " mesh:paralleltransform:skew_limit=0", (1,)),
     ):
         expected = diffusion_through_faces(v, a, g, upwind, extra)[source[domain]]
@@ -1041,12 +1060,15 @@ def test_shiftedmap_faces():
         other = diffusion_through_faces(v, a, g, not upwind, extra)[source[domain]]
         assert np.max(np.abs(expected - other)) > 0.01 * size
         for nproc in ranks:
-            result = run_radial(
-                f"faces_np{nproc}",
-                nproc,
-                f"MXG=0 MYG=2 NXPE={nproc} mesh:file=faces_map.nc "
-                "mesh:paralleltransform:type=shiftedmap" + options,
-            )
+            # One run for each number of ranks and options
+            if (nproc, options) not in runs:
+                runs[nproc, options] = run_radial(
+                    f"faces_np{nproc}",
+                    nproc,
+                    f"MXG=0 MYG=2 NXPE={nproc} mesh:file=faces_map.nc "
+                    "mesh:paralleltransform:type=shiftedmap" + options,
+                )
+            result = runs[nproc, options]
             error = (
                 np.max(np.abs(result[var].reshape(-1, NZ)[domain] - expected)) / size
             )

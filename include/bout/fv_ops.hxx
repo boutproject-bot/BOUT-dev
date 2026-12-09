@@ -399,13 +399,24 @@ public:
   Div_a_Grad_perp_FCI_shiftedmap(Mesh* mesh, BoutReal rho_s0);
   ~Div_a_Grad_perp_FCI_shiftedmap() override;
 
+  /// The size of f in the two cells beside a face that sets the floor of the
+  /// bound on the correction for skewed faces, as in the flat-cell form: the
+  /// harmonic mean of |f| (densities, temperatures, pressures), 1 (a
+  /// logarithm), or the root mean square (velocities, potentials). `none`
+  /// leaves the correction out: the two-point form
+  enum class Scale { positive, logarithm, signed_, none };
+  /// operator() with the scale of the bound; flow_xlow may be nullptr. The
+  /// other forms use Scale::positive
+  Field3D operator()(const Field3D& a, const Field3D& f, Field3D* flow_xlow,
+                     bool upwinding, Scale scale) const;
+
   /// The mesh has the shiftedmap transform with radial neighbours
   static bool available(Mesh* mesh);
   static std::shared_ptr<Div_a_Grad_perp_FCI> create(Mesh* mesh, BoutReal rho_s0);
 
 private:
-  Field3D apply(const Field3D& a, const Field3D& f, Field3D* flow_xlow,
-                bool upwinding) const;
+  Field3D apply(const Field3D& a, const Field3D& f, Field3D* flow_xlow, bool upwinding,
+                Scale scale = Scale::positive) const;
   Mesh* mesh;
   /// J g11, dx and dy dz in each cell's inner and outer radial neighbour
   Field3D Jg11_inner, Jg11_outer, dx_inner, dx_outer, dydz_inner;
@@ -421,7 +432,7 @@ private:
   BoutReal skew_limit{1.0};
   BoutReal skew_smooth{1.0};
   Field3D applyFaces(const Field3D& a, const Field3D& f, Field3D* flow_xlow,
-                     bool upwinding) const;
+                     bool upwinding, Scale scale) const;
   static std::map<Mesh*, std::weak_ptr<Div_a_Grad_perp_FCI>> op_cache;
 };
 
