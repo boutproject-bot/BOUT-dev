@@ -17,15 +17,12 @@ BoutReal BoundaryOpPar::getValue(const bout::boundary::BoundaryRegionFCI::Point&
     Mesh* mesh = bndry.localmesh();
     bout::generator::Context context(bndry.s_x(), bndry.s_y(), bndry.s_z(), CELL_CENTRE,
                                      mesh, t);
-    if (!unstructured.has_value()) {
-      unstructured = mesh->isUnstructured();
-    }
-    if (*unstructured) {
+    if (mesh->isUnstructured()) {
       // The boundary point is at a real y index, half a cell beyond the last
       // cell; the integer Context truncates it (to the cell itself or to its
       // neighbour). Index the boundary cell instead, so that grid variables
       // are read in its own plane, and interpolate y to the real index.
-      // (Structured meshes keep the previous behaviour.)
+      // On structured meshes the integer Context is used.
       // Use the boundary cell and its interior neighbour (both real cells:
       // GlobalY of a guard index can wrap around on periodic meshes)
       const BoutReal s_y = bndry.s_y();

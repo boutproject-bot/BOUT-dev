@@ -97,9 +97,8 @@ public:
   void setGridDataSource(GridDataSource* source_in) {
     source = source_in;
     // Read the flags of the new source (Mesh::isUnstructured and
-    // Mesh::wallLayout and Mesh::wallPlacement cache them)
+    // Mesh::wallPlacement cache them)
     is_unstructured.reset();
-    wall_layout.reset();
     wall_placement.reset();
   }
 

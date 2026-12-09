@@ -14,14 +14,14 @@
 class JacobianPattern : public PhysicsModel {
   Field3D n, T;
   std::shared_ptr<PetscOperators::Parallel> parallel;
-  std::shared_ptr<FV::Div_a_Grad_perp_FCI> perpendicular;
+  std::shared_ptr<FV::Div_a_Grad_perp_FCI_unstructured> perpendicular;
 
 protected:
   int init(bool UNUSED(restarting)) override {
     solver->add(n, "n");
     solver->add(T, "T");
     parallel = PetscOperators::Cache::getParallel(mesh);
-    perpendicular = FV::Div_a_Grad_perp_FCI::create(mesh, 1.0);
+    perpendicular = FV::Div_a_Grad_perp_FCI_unstructured::create(mesh, 1.0);
     return 0;
   }
 

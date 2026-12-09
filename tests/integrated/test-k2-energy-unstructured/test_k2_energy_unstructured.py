@@ -1,55 +1,23 @@
 # K2 parallel conduction (conduction_method = PetscOperatorK2) with a
-# variable coefficient on a gmsh grid with centroid unknowns and walls:
+# variable coefficient (max/min >= 2) on a gmsh grid (zoidberg gmsh_planes)
+# with centroid unknowns, Dirichlet wall nodes and open field lines, so that
+# there are boundary legs on the y walls and on the side wall. Checks:
 #
-# * grid: zoidberg gmsh_planes, a perturbed ellipse that changes from plane
-#   to plane, Dirichlet wall nodes (dirichlet_walls=True) inside the x range
-#   (wall_layout = 1, grid variable wall_node), centroid unknowns
-#   (the default of gmsh_planes), so zoidberg writes the K2 matrices by
-#   default (k2="auto"). Open field lines (walls_y=True) in a tilted,
-#   sheared slab field: field lines end on the y walls and on the side wall,
-#   so there are boundary legs on both;
-# * kappa: a smooth function of R, Z and y with max/min >= 2 on the grid.
+# 1. Conservation: with Dirichlet values on the parallel walls and
+#    bndry_flux = true, sum dV Div(K Grad T) over the evolving cells and the
+#    wall nodes equals the flux through the parallel walls, computed from
+#    the boundary leg fluxes with the support-operator half-divergences
+#    (consistency of the K2 matrices with the support operator); with
+#    bndry_flux = false it vanishes.
+# 2. Dissipation: with T = 0 on all walls, no eigenvalue of the symmetric
+#    part of the dV-weighted operator (assembled column by column) is
+#    positive (K2 has no discrete energy estimate, so this holds for this
+#    grid only).
+# 3. The results on 2 ranks (NYPE = 2) are those on 1 rank.
 #
-# Checks, with tolerances fixed before the first run:
-#
-# 1. Conservation with the wall flux (Dirichlet values T_wall on the
-#    parallel walls, bndry_flux = true): the integral of the divergence over
-#    the evolving cells and the Dirichlet wall nodes, sum dV Div(K Grad T),
-#    equals the flux through the parallel walls, computed from the leg
-#    fluxes q = Interp(K) Grad(T) of the boundary legs alone with the
-#    support-operator half-divergences (no K2 matrix involved):
-#    |I - F| <= 1e-10 * sum dV |Div|. The reference uses the same leg
-#    fluxes (Interp_plus/minus, Grad_plus/minus) as the operator, so an
-#    error in those cancels: this is a consistency check of the K2 matrices
-#    (their boundary columns and the interior-leg cancellation, including
-#    the deposits into the wall nodes) against the support operator, not an
-#    independent check of the leg fluxes. Check 2 is the independent part.
-#    With bndry_flux = false the integral vanishes to the same tolerance.
-#    The K2 loader checks the dV-weighted column sums of the interior legs
-#    (same tolerance); this end-to-end check adds the bndry_flux = false
-#    masking of the production entry point (Div_par_K_Grad_par_mod) and the
-#    output of the divergence in the wall-node cells.
-# 2. Dissipation: with T = 0 on all walls, the energy E = sum dV T^2 of
-#    dT/dt = Div(K Grad T) (evolving cells) must not grow for any T:
-#    dE/dt = 2 T^T W L T, W = diag(dV), so every eigenvalue of
-#    W^-1/2 (W L + L^T W)/2 W^-1/2 must be <= 1e-10 times its spectral
-#    radius. L is assembled column by column from the operator (dense,
-#    written by the test program). K2 has no discrete energy estimate, so
-#    this is a numerical check on this grid only. Measured (2026-11-30):
-#    max eigenvalue / spectral radius = -2.0e-2; the wall-flux identity
-#    holds to round-off, and leaving out the Dirichlet wall nodes (which
-#    receive part of the interior flux) would miss about 1.4e-2 of it.
-# 3. The results on 2 ranks (split in y, NXPE = 1) are those on 1 rank:
-#    integrals and the spectrum of check 2 to 1e-10 relative. (Splits in x,
-#    with ranks that hold only wall nodes: test-k2-walls-unstructured.)
-#
-# Negative controls (1 rank): copies of the grid with broken K2 matrices
-# that still pass the conservation check of the K2 loader (interior
-# columns):
-#  - "flip": every K2 weight negated: checks 1 (wall flux) and 2 must fail;
-#  - "bweight": the forward boundary-leg columns scaled by 1.1: check 1
-#    must fail.
-# The test fails if a control is not detected.
+# Negative controls: K2 weights negated ("flip", checks 1 and 2 must fail)
+# and the forward boundary-leg columns scaled by 1.1 ("bweight", check 1
+# must fail).
 
 import os
 import pathlib
@@ -67,7 +35,7 @@ GRID = "grid.fci.nc"
 NY = 6
 MESH_SIZE = 0.07
 
-# Tolerances (fixed before the first run)
+# Tolerances
 CONSERVATION_TOL = 1e-10
 DISSIPATION_TOL = 1e-10
 RANKS_TOL = 1e-10
