@@ -36,6 +36,7 @@
 #include <bout/fft.hxx>
 #include <bout/field2d.hxx>
 #include <bout/field3d.hxx>
+#include <bout/fv_ops.hxx>
 #include <bout/globals.hxx>
 #include <bout/interpolation.hxx>
 #include <bout/invert_laplace.hxx> // Delp2 uses same coefficients as inversion code
@@ -49,6 +50,8 @@
 
 #include <cmath>
 #include <limits>
+#include <map>
+#include <memory>
 #include <string>
 
 /*******************************************************************************
@@ -362,6 +365,18 @@ Field3D Div_par_K_Grad_par(const Field3DParallel& kY, const Field3DParallel& f,
 }
 
 namespace {
+/// On a list of cells (the shiftedmap transform): the correction of the
+/// parallel flux beside triangles and skewed cells, if the grid has it
+/// (xmap_forward_skew_<k>_par, ...), else nullptr
+const FV::FaceEnds* parallelEnds(Mesh* mesh) {
+  static std::map<Mesh*, std::unique_ptr<FV::FaceEnds>> cache;
+  auto& ends = cache[mesh];
+  if (not ends) {
+    ends = std::make_unique<FV::FaceEnds>(mesh, "par", true);
+  }
+  return ends->empty() ? nullptr : ends.get();
+}
+
 template <bout::ConductionMethod conduction_method>
 Field3D Div_par_K_Grad_par_mod_impl(const Field3DParallel& Kin,
                                     const Field3DParallel& fin, Field3D& flow_ylow,
@@ -408,6 +423,15 @@ Field3D Div_par_K_Grad_par_mod_impl(const Field3DParallel& Kin,
 
     const auto yboundary = coord->getYBoundary();
 
+    // On a list of cells, beside triangles and skewed cells: the value of the
+    // neighbour plus a weighted difference of f between the two ends of the
+    // face, so that the gradient is that along the field
+    const auto* ends = parallelEnds(Kin.getMesh());
+    std::array<Field3D, 4> along;
+    if (ends != nullptr) {
+      along = (*ends)(fin);
+    }
+
     BOUT_FOR(i, result.getRegion("RGN_NOBNDRY")) {
       const auto iyp = i.yp();
       const auto iym = i.ym();
@@ -418,7 +442,8 @@ Field3D Div_par_K_Grad_par_mod_impl(const Field3DParallel& Kin,
         const BoutReal c_up = 0.5 * (Kin[i] + K_up[iyp]); // K at the upper boundary
 
         const BoutReal gradient_up =
-            (f_up[iyp] - fin[i]) / (coord->dy()[i] * sqrt(coord->g_22_yhigh()[i]));
+            (f_up[iyp] - fin[i] + (ends != nullptr ? along[2][i] : 0.0))
+            / (coord->dy()[i] * sqrt(coord->g_22_yhigh()[i]));
 
         flux_up = c_up * gradient_up * coord->cell_area_yhigh()[i];
       }
@@ -428,7 +453,8 @@ Field3D Div_par_K_Grad_par_mod_impl(const Field3DParallel& Kin,
       if (bndry_flux or not yboundary.contains<-1>(i)) {
         const BoutReal c_down = 0.5 * (Kin[i] + K_down[iym]); // K at the lower boundary
         const BoutReal gradient_down =
-            (fin[i] - f_down[iym]) / (coord->dy()[i] * sqrt(coord->g_22_ylow()[i]));
+            (fin[i] - f_down[iym] - (ends != nullptr ? along[3][i] : 0.0))
+            / (coord->dy()[i] * sqrt(coord->g_22_ylow()[i]));
 
         flux_down = c_down * gradient_down * coord->cell_area_ylow()[i];
       }

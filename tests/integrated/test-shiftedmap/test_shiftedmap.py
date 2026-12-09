@@ -894,13 +894,24 @@ def write_faces(name, exb=False, curl=False, skew=False):
             start.append(len(stencil))
         v["us_face_viso"] = 0.5 + rng.random(len(faces))
         v["us_face_vperp"] = 0.5 * v["us_face_viso"]
+        # The corrected parallel conduction beside skewed cells
+        v["us_face_kparn"] = v["us_face_kpar"] * (0.8 + 0.4 * rng.random(len(faces)))
+        v["us_face_vpar"] = (rng.random(len(faces)) - 0.5) * v["us_face_kpar"]
         v["us_face_sptr"] = np.array(start)
         v["us_face_scell"] = np.array(stencil)
         v["us_face_sw"] = np.array(weight)
+        if exb:
+            # The ends of the faces, for the E x B flow from the stencils
+            ends = rng.permutation(2 * len(faces))
+            v["us_face_v1"], v["us_face_v2"] = ends.reshape(2, len(faces))
+            v["us_vertex_R"] = 0.8 + 0.3 * rng.random(2 * len(faces))
+            v["us_vertex_Z"] = rng.random(2 * len(faces))
     dims = {
         "us_face_sptr": "us_faceptr",
         "us_face_scell": "us_stencil",
         "us_face_sw": "us_stencil",
+        "us_vertex_R": "us_vertex",
+        "us_vertex_Z": "us_vertex",
     }
     with Dataset(name, "w") as d:
         d.createDimension("us_cell", nall)
@@ -908,6 +919,8 @@ def write_faces(name, exb=False, curl=False, skew=False):
         if skew:
             d.createDimension("us_faceptr", len(faces) + 1)
             d.createDimension("us_stencil", len(v["us_face_sw"]))
+        if "us_vertex_R" in v:
+            d.createDimension("us_vertex", len(v["us_vertex_R"]))
         for var, value in v.items():
             dim = dims.get(var, "us_face" if var.startswith("us_face") else "us_cell")
             kind = "i4" if value.dtype.kind == "i" else "f8"
@@ -916,14 +929,14 @@ def write_faces(name, exb=False, curl=False, skew=False):
 
 
 def skew_correction(v, g, limit=1.0, smooth=1.0):
-    """The flat-cell form's correction for skewed faces, from the mean of g
-    over z: C M / sqrt(M^2 + C^2) with M = limit sqrt(A^2 + (smooth h T)^2),
-    A the two-point term, T the coefficient and h the harmonic mean of |g|
-    in the two cells. None on faces whose stencil reaches a ghost cell."""
-    correction = np.zeros(len(v["us_face_L"]))
+    """The flat-cell form's correction for skewed faces at each z, from the
+    cells around the face at that z: C M / sqrt(M^2 + C^2) with M = limit
+    sqrt(A^2 + (smooth h T)^2), A the two-point term, T the coefficient and h
+    the harmonic mean of |g| in the two cells. None on faces whose stencil
+    reaches a ghost cell. Returns [face, z]."""
+    correction = np.zeros((len(v["us_face_L"]), g.shape[1]))
     if "us_face_sptr" not in v:
         return correction
-    mean = g.mean(axis=1)
     start = v["us_face_sptr"]
     for f, (left, right, coef) in enumerate(
         zip(v["us_face_L"], v["us_face_R"], v["us_face_tiso"])
@@ -931,14 +944,12 @@ def skew_correction(v, g, limit=1.0, smooth=1.0):
         around = v["us_face_scell"][start[f] : start[f + 1]]
         if len(around) == 0 or np.any(v["us_kind"][around] != 0):
             continue
-        raw = v["us_face_viso"][f] * np.dot(
-            v["us_face_sw"][start[f] : start[f + 1]], mean[around]
+        raw = v["us_face_viso"][f] * (
+            v["us_face_sw"][start[f] : start[f + 1]] @ g[around]
         )
-        here, there = abs(mean[left]), abs(mean[right])
+        here, there = np.abs(g[left]), np.abs(g[right])
         harmonic = 2 * here * there / (here + there)
-        bound = limit * np.hypot(
-            coef * (mean[right] - mean[left]), smooth * harmonic * coef
-        )
+        bound = limit * np.hypot(coef * (g[right] - g[left]), smooth * harmonic * coef)
         correction[f] = raw * bound / np.hypot(bound, raw)
     return correction
 
@@ -949,7 +960,7 @@ def diffusion_through_faces(v, a, g, upwind, correction=None):
     face"""
     result = np.zeros(a.shape)
     if correction is None:
-        correction = np.zeros(len(v["us_face_L"]))
+        correction = np.zeros((len(v["us_face_L"]), 1))
     for left, right, coef, extra in zip(
         v["us_face_L"], v["us_face_R"], v["us_face_tiso"], correction
     ):
@@ -975,6 +986,13 @@ def test_shiftedmap_faces():
     v = write_faces("faces.nc", skew=True)
     out = shiftedmap.recast_faces("faces.nc", "faces_map.nc")
     source, boundary = out["cells"], out["boundary"]
+    with Dataset("faces_map.nc") as d:
+        flat = {
+            var: np.asarray(d[var][...]).reshape(len(source))
+            for var in d.variables
+            if d[var].ndim == 2
+        }
+    assert "xmap_forward_skew_0_par" in flat
     ncolumns = len(source) // 2
     # 15 cells and 5 boundary cells at the core
     assert len(source) == F_NR * F_NP + F_NP and list(boundary).count(1) == F_NP
@@ -1003,10 +1021,12 @@ def test_shiftedmap_faces():
 
     domain = boundary == 0
     failures = []
-    # The correction for skewed faces matters, and so does its bound
+    # The correction for skewed faces matters, so does its bound, and it is
+    # taken at each z (not from the mean over z)
     correction = skew_correction(v, g)
     size = np.max(np.abs(diffusion_through_faces(v, a, g, False, correction)))
-    for other in (None, skew_correction(v, g, limit=1e12)):
+    mean_over_z = skew_correction(v, g.mean(axis=1, keepdims=True))
+    for other in (None, skew_correction(v, g, limit=1e12), mean_over_z):
         change = diffusion_through_faces(
             v, a, g, False, other
         ) - diffusion_through_faces(v, a, g, False, correction)
@@ -1033,6 +1053,27 @@ def test_shiftedmap_faces():
             print(f"faces, {nproc} rank(s): {var} differs by {error:.2e}")
             if error > TOLERANCE:
                 failures.append(f"faces, {nproc} rank(s): {var} differs by {error:.2e}")
+            # Conduction along the field, with the correction beside skewed
+            # cells, which matters
+            a_bc, g_bc = (result[name].reshape(-1, NZ) for name in ("a_bc", "g_bc"))
+            conduction = parallel_conduction(v, flat, source, a_bc, g_bc)[domain]
+            size_c = np.max(np.abs(conduction))
+            plain = {
+                var: value for var, value in flat.items() if not var.endswith("_par")
+            }
+            other = parallel_conduction(v, plain, source, a_bc, g_bc)[domain]
+            assert np.max(np.abs(other - conduction)) > 1e-3 * size_c
+            error = (
+                np.max(
+                    np.abs(result["conduction"].reshape(-1, NZ)[domain] - conduction)
+                )
+                / size_c
+            )
+            print(f"faces, {nproc} rank(s): conduction differs by {error:.2e}")
+            if error > TOLERANCE:
+                failures.append(
+                    f"faces, {nproc} rank(s): conduction differs by {error:.2e}"
+                )
             # The boundary cells are not evolved
             if result["not_evolved"] != F_NP * NZ:
                 failures.append(f"{nproc} rank(s): {result['not_evolved']} not evolved")
@@ -1057,6 +1098,48 @@ def test_shiftedmap_faces():
                         f"faces, {nproc} rank(s): core flow differs by {error:.2e}"
                     )
     assert not failures, failures
+
+
+def parallel_conduction(v, flat, source, a, g):
+    """Div_par_K_Grad_par_mod on the list without flux through the targets,
+    for fields [cell, z] of the stored cells: through each face along the
+    field, the mean of a in the two cells times the coefficient of the face
+    (us_face_kparn if the source has it) times the difference of g along the
+    field, plus the correction beside skewed cells (_par), over the volume
+    per radian. The neighbours and the cells of the correction at the angle
+    the field line reaches. Written with numpy's transforms."""
+    k = np.arange(NZ // 2 + 1)  # the z length is 2 pi
+    ncolumns = len(source) // 2
+
+    def turned(f, angle):
+        phase = np.exp(1j * k * angle[:, None])
+        return np.fft.irfft(np.fft.rfft(f, axis=1) * phase, NZ, axis=1)
+
+    kpar = v.get("us_face_kparn", v["us_face_kpar"])
+    face_of = {
+        tuple(sorted(pair)): f
+        for f, pair in enumerate(zip(v["us_face_L"], v["us_face_R"]))
+    }
+    sides = stored_neighbours(flat, ncolumns)
+    result = np.zeros(g.shape)
+    for side, name in ((2, "forward"), (3, "backward")):
+        nb, has, _, _, angle = sides[side]
+        difference = turned(g[nb], angle) - g
+        entry = 0
+        while f"xmap_{name}_skew_{entry}_par" in flat:
+            prefix = f"xmap_{name}_skew_{entry}_"
+            sx, w = flat[prefix + "x"], flat[prefix + "par"]
+            ok = (sx >= 0) & (sx < ncolumns) & (w != 0)
+            at = np.where(ok, 2 * sx + flat[prefix + "y"], 0).astype(int)
+            turn = flat.get(prefix + "dzeta", np.zeros(len(sx)))
+            difference += np.where(ok, w, 0.0)[:, None] * turned(g[at], turn)
+            entry += 1
+        coef = np.zeros(len(source))
+        for p in np.where(has & (flat["xmap_boundary"] == 0))[0]:
+            f = face_of[tuple(sorted((source[p], source[nb[p]])))]
+            coef[p] = kpar[f] / v["us_vol"][source[p]]
+        result += coef[:, None] * 0.5 * (a + turned(a[nb], angle)) * difference
+    return result
 
 
 def stored_neighbours(flat, ncolumns):
@@ -1091,13 +1174,38 @@ def perpendicular_laplacian(flat, ncolumns, x, a, c, d):
     result = a[:, None] * x + (d * flat["g33"])[:, None] * np.fft.irfft(
         -(k**2) * np.fft.rfft(x_ac, axis=1), NZ, axis=1
     )
-    for nb, has, whole, radial, angle in stored_neighbours(flat, ncolumns):
-        c_face = np.where(boundary[nb] == 0, 0.5 * (c + c[nb]), c)
+    names = ("inner", "outer", "forward", "backward")
+    for name, (nb, has, whole, radial, angle) in zip(
+        names, stored_neighbours(flat, ncolumns)
+    ):
+        cell = boundary[nb] == 0
+        c_face = np.where(cell, 0.5 * (c + c[nb]), c)
         # The neighbour along the field at the toroidal angle the field reaches
         there = np.fft.irfft(
             np.fft.rfft(x_ac[nb], axis=1) * np.exp(1j * k * angle[:, None]), NZ, axis=1
         )
         flow = whole[:, None] * (x_dc[nb] - x_dc) + radial[:, None] * (there - x_ac)
+        # Correction for skewed faces between two cells: the cells around the
+        # face, for the modes that vary in z at the angle the field line reaches
+        entry = 0
+        while f"xmap_{name}_skew_{entry}_w" in flat:
+            prefix = f"xmap_{name}_skew_{entry}_"
+            sx = flat[prefix + "x"]
+            ok = (sx >= 0) & (sx < ncolumns) & has & cell
+            at = np.where(ok, 2 * sx + flat[prefix + "y"], 0).astype(int)
+            w = flat[prefix + "w"]
+            turn = flat.get(prefix + "dzeta", np.zeros(len(sx)))
+            shifted = np.fft.irfft(
+                np.fft.rfft(x_ac[at], axis=1) * np.exp(1j * k * turn[:, None]),
+                NZ,
+                axis=1,
+            )
+            flow += np.where(ok & (whole != 0), w, 0.0)[:, None] * x_dc[at]
+            flow += (
+                np.where(ok & (radial != 0), flat.get(prefix + "wr", w), 0.0)[:, None]
+                * shifted
+            )
+            entry += 1
         result += np.where(has, d * c_face / (c * flat["J"]), 0.0)[:, None] * flow
     return result
 
@@ -1112,7 +1220,7 @@ def test_shiftedmap_laplace():
     if not hasattr(shiftedmap, "recast_faces"):
         pytest.skip("zoidberg.shiftedmap has no recast_faces")
     build_and_log("ShiftedMetricMap")
-    write_faces("faces_lap.nc")
+    write_faces("faces_lap.nc", exb=True, skew=True)
     out = shiftedmap.recast_faces("faces_lap.nc", "faces_lap_map.nc")
     boundary = out["boundary"]
     ncells = len(boundary)
@@ -1128,6 +1236,8 @@ def test_shiftedmap_laplace():
         pytest.skip("zoidberg.shiftedmap.recast_faces has no radial coefficients")
     assert np.any(flat["xmap_forward_radial_coef"] != flat["xmap_forward_coef"])
     assert np.any(flat["pmap_forward_dzeta"] != 0.0)
+    # Stencils of skewed faces, with the radial weights and the angles
+    assert "xmap_forward_skew_0_wr" in flat and "xmap_inner_skew_0_dzeta" in flat
     inner_nb = stored_neighbours(flat, ncolumns)[0][0]
     bounded = np.where(boundary == 1)[0] - 1  # the cell of each boundary cell
     assert np.array_equal(inner_nb[bounded], bounded + 1)
@@ -1157,6 +1267,22 @@ def test_shiftedmap_laplace():
         for part in ("g33", "pmap_forward_dzeta", "xmap_outer_coef"):
             other = perpendicular_laplacian(
                 flat | {part: 0.5 * flat[part]}, ncolumns, expected, a, c, coef_d
+            )
+            assert np.max(np.abs(other - b)[domain]) > 1e-4 * np.max(np.abs(b[domain]))
+        # So do the correction for skewed faces, its radial weights and angles
+        for change in ("_skew_", "_wr", "_dzeta"):
+            if change == "_skew_":
+                other_flat = {
+                    key: val for key, val in flat.items() if change not in key
+                }
+            else:
+                other_flat = flat | {
+                    key: 0.5 * val
+                    for key, val in flat.items()
+                    if "_skew_" in key and key.endswith(change)
+                }
+            other = perpendicular_laplacian(
+                other_flat, ncolumns, expected, a, c, coef_d
             )
             assert np.max(np.abs(other - b)[domain]) > 1e-4 * np.max(np.abs(b[domain]))
         x0 = np.where(domain[:, None], 0.0, expected)  # only boundary values
@@ -1261,6 +1387,27 @@ def exb_advection(
             for side, name in enumerate(names)
         ]
         ends = [on_face[2] - on_face[3], on_face[1] - on_face[0]]
+    # Where the grid has them, the flows from the cells around the ends of
+    # the faces, each at the angle the field line from the cell reaches
+    stencil = [(zero, np.zeros(len(n), bool))] * 4
+    for side, name in enumerate(names if poloidal else ()):
+        total, present = np.zeros(n.shape), np.zeros(len(n), bool)
+        entry = 0
+        while f"xmap_{name}_skew_{entry}_exb" in flat:
+            prefix = f"xmap_{name}_skew_{entry}_"
+            sx, w = flat[prefix + "x"], flat[prefix + "exb"]
+            ok = (sx >= 0) & (sx < ncolumns) & (w != 0)
+            at = np.where(ok, 2 * sx + flat[prefix + "y"], 0).astype(int)
+            turn = flat.get(prefix + "dzeta", np.zeros(len(sx)))
+            shifted = np.fft.irfft(
+                np.fft.rfft(phi[at], axis=1) * np.exp(1j * k * turn[:, None]),
+                NZ,
+                axis=1,
+            )
+            total += np.where(ok, w, 0.0)[:, None] * shifted
+            present |= ok
+            entry += 1
+        stencil[side] = (total, present)
 
     own_up, own_down = 0.5 * (phi + above(phi)), 0.5 * (phi + below(phi))
     out = np.zeros(n.shape)
@@ -1280,7 +1427,15 @@ def exb_advection(
             # A radial boundary cell has no neighbours along the field
             other = np.where((has & (boundary[nb] != 0))[:, None], between, other)
             g = np.where(open_face, flat[f"xmap_{name}_exb_poloidal"], 0.0)[:, None]
-            flow = flow + dz * g * 0.5 * (between + other)
+            two_point = dz * g * 0.5 * (between + other)
+            # From the stencils: the mean of this cell's flow out and the
+            # neighbour's flow in through the same face
+            total, present = stencil[side]
+            there_total, there_present = stencil[(1, 0, 3, 2)[side]]
+            there = beside(there_present[:, None] * np.ones((1, NZ)), side) > 0.5
+            other = np.where(there, -beside(there_total, side), total)
+            from_stencil = (present & open_face)[:, None]
+            flow = flow + np.where(from_stencil, dz * 0.5 * (total + other), two_point)
         mine = n + towards[side] * half[direction[side]]
         theirs = n_s[side] - towards[side] * beside(half[direction[side]], side)
         out += flow * np.where(flow > 0, mine, theirs)
@@ -1298,23 +1453,27 @@ def exb_advection(
     return out / (flat["J"] * dz)[:, None]
 
 
-@pytest.mark.parametrize("curvature", [False, True])
-def test_shiftedmap_exb(curvature):
+@pytest.mark.parametrize(
+    "curvature,skew", [(False, False), (True, False), (False, True)]
+)
+def test_shiftedmap_exb(curvature, skew):
     """E x B advection on a list of cells with a coefficient for each face.
     With the flux of curl(b / B) through the faces in the grid file, the
     flows carry no compression of their own and the operator adds
-    n curl(b / B) . Grad(phi)."""
+    n curl(b / B) . Grad(phi). With ``skew`` the poloidal flows through the
+    faces between two cells come from the cells around their ends."""
     shiftedmap = pytest.importorskip("zoidberg.shiftedmap")
     if not hasattr(shiftedmap, "recast_faces"):
         pytest.skip("zoidberg.shiftedmap has no recast_faces")
     build_and_log("ShiftedMetricMap")
-    write_faces("faces_exb.nc", exb=True, curl=curvature)
-    out = shiftedmap.recast_faces("faces_exb.nc", "faces_exb_map.nc")
+    grid = "faces_exb_skew" if skew else "faces_exb"
+    write_faces(f"{grid}.nc", exb=True, curl=curvature, skew=skew)
+    out = shiftedmap.recast_faces(f"{grid}.nc", f"{grid}_map.nc")
     boundary = out["boundary"]
     ncells = len(boundary)
     ncolumns = ncells // 2
     domain = boundary == 0
-    with Dataset("faces_exb_map.nc") as d:
+    with Dataset(f"{grid}_map.nc") as d:
         flat = {
             var: np.asarray(d[var][...]).reshape(ncells)
             for var in d.variables
@@ -1339,7 +1498,7 @@ def test_shiftedmap_exb(curvature):
     # [a] in data/BOUT.inp: no gradient into the radial boundary cells
     phi[bounded + 1] = phi[bounded]
     n[bounded + 1] = n[bounded]
-    with Dataset("faces_exb_map.nc", "a") as d:
+    with Dataset(f"{grid}_map.nc", "a") as d:
         d.createDimension("z", NZ)
         d.createVariable("nz", "i4")[...] = NZ
         for var, value in (("exb_n", n), ("exb_phi", phi), ("f_test", phi)):
@@ -1413,15 +1572,40 @@ def test_shiftedmap_exb(curvature):
             )
             > 1e-3 * size
         )
+        if not curvature:
+            # No flow leaves the closed domain: the flows through each face
+            # are opposite in the two cells, also those from the stencils.
+            # Exactly so for fields without variation in z (otherwise the
+            # upwind values of n do not pair up across the shift along the field)
+            level = exb_advection(
+                flat, ncolumns, n[:, :1] * ones, phi[:, :1] * ones, False, True
+            )
+            total = np.sum((flat["J"][:, None] * level)[domain])
+            assert abs(total) < 1e-12 * np.sum(np.abs(flat["J"][:, None] * level))
+    if skew:
+        # The stencils are there and matter, and so do their angles along
+        # the field
+        assert "xmap_inner_skew_0_exb" in flat and "xmap_forward_skew_0_dzeta" in flat
+        plain = {var: value for var, value in flat.items() if "_skew_" not in var}
+        straight = flat | {
+            var: 0.0 * value
+            for var, value in flat.items()
+            if "_skew_" in var and var.endswith("_dzeta")
+        }
+        for other in (plain, straight):
+            changed = exb_advection(other, ncolumns, n, phi, True, True)
+            assert (
+                np.max(np.abs(changed - expected["exb_poloidal"])[domain]) > 1e-3 * size
+            )
 
     failures = []
     for nproc in (1, 2):
-        path = pathlib.Path(f"faces_exb_np{nproc}")
+        path = pathlib.Path(f"{grid}_np{nproc}")
         path.mkdir(exist_ok=True)
         shutil.copy("data/BOUT.inp", path)
         status, output = launch_safe(
             f"./test_shiftedmap -d {path} MXG=0 MYG=2 NXPE={nproc} "
-            "mesh:file=faces_exb_map.nc mesh:paralleltransform:type=shiftedmap",
+            f"mesh:file={grid}_map.nc mesh:paralleltransform:type=shiftedmap",
             nproc=nproc,
             pipe=True,
         )

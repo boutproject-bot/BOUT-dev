@@ -336,6 +336,42 @@ private:
   std::unique_ptr<Impl> impl;
 };
 
+/// On meshes with the shiftedmap parallel transform whose cells come from a
+/// list of faces: for each cell and side, a weighted sum of a field over the
+/// cells around the two ends of the face, as zoidberg.shiftedmap.recast_faces
+/// writes them (`xmap_<side>_skew_<k>_x`, `_y` and the weights
+/// `xmap_<side>_skew_<k>_<weights>`). These give the corrections for skewed
+/// faces and triangles. With \p along_field each cell's value is taken at
+/// the toroidal angle along the field line to it (`_dzeta`), else at the
+/// same z.
+class FaceEnds {
+public:
+  /// @param[in] scale  Factor of the weights
+  FaceEnds(Mesh* mesh, const std::string& weights, bool along_field,
+           BoutReal scale = 1.0);
+  ~FaceEnds();
+  /// Does the grid file have any such weights?
+  bool empty() const { return gather == nullptr; }
+  /// Does the cell (its index in the 2D region) have a sum on this side?
+  bool has(std::size_t side, int cell) const {
+    return gather != nullptr and not entries[side][cell].empty();
+  }
+  /// The sums for \p f towards the inner, outer, forward and backward
+  /// neighbour; zero where a cell has none
+  std::array<Field3D, 4> operator()(const Field3D& f) const;
+
+private:
+  struct Entry {
+    int column; ///< Index of the cell's column at z = 0 in gather
+    BoutReal weight;
+    BoutReal angle;
+  };
+  Mesh* mesh;
+  bool along_field;
+  std::array<std::vector<std::vector<Entry>>, 4> entries;
+  std::unique_ptr<GlobalField3DAccess> gather;
+};
+
 /// Div(a Grad_perp(f)) on meshes with the shiftedmap parallel transform
 /// whose grid file gives each cell's neighbours across the flux surfaces
 /// (ShiftedMetricMap, xmap_*): the operator of field-aligned meshes,
@@ -379,10 +415,9 @@ private:
   /// them: towards the inner, outer, forward and backward neighbour
   std::vector<Field3D> face_coefs;
   /// Correction for skewed faces, if the grid has it: for each side and each
-  /// cell, the gathered cells and their weights in the difference of the
-  /// field between the two ends of the face
-  std::unique_ptr<GlobalField3DAccess> skew_gather;
-  std::array<std::vector<std::vector<std::pair<int, BoutReal>>>, 4> skew;
+  /// cell, the face's coefficient times the difference of the field between
+  /// the two ends of the face (`xmap_<side>_skew_<k>_w`)
+  std::unique_ptr<FaceEnds> skew;
   BoutReal skew_limit{1.0};
   BoutReal skew_smooth{1.0};
   Field3D applyFaces(const Field3D& a, const Field3D& f, Field3D* flow_xlow,
@@ -432,7 +467,13 @@ inline std::shared_ptr<Div_a_Grad_perp_FCI> Div_a_Grad_perp_FCI::create(Mesh* me
 /// difference across the flux surfaces. The grid gives the coefficients
 /// (`xmap_inner_exb_poloidal` and so on); the differences are those between
 /// the potential on two opposite faces of a cell, averaged over the two
-/// cells at the face.
+/// cells at the face. Where the grid gives the potential at the ends of a
+/// face as weighted sums over the cells around them
+/// (`xmap_inner_skew_<k>_exb`, `_x`, `_y` and the toroidal angle along the
+/// field line to each cell, `_dzeta`), the flow comes from these instead,
+/// for each cell at the angle the field line reaches, averaged over the two
+/// cells at the face: unlike the differences across a cell this is
+/// consistent on triangles and skewed cells.
 ///
 /// The divergence of these flows is not that of the E x B velocity. If the
 /// grid file also has the flux of curl(b / B)
@@ -455,6 +496,7 @@ public:
   /// @param[in] field_unit   Unit of magnetic field of the model in that of
   ///                         the grid file's coefficients
   ExBAdvectionShiftedMap(Mesh* mesh, BoutReal length_unit, BoutReal field_unit);
+  ~ExBAdvectionShiftedMap();
 
   /// Does the grid of \p mesh have the coefficients?
   static bool available(Mesh* mesh);
@@ -478,6 +520,11 @@ private:
   /// (`xmap_inner_exb_poloidal`, ...), if the grid has them
   bool has_poloidal{false};
   std::vector<Field3D> poloidal_coefs;
+  /// The poloidal flow out of each cell through each side from the cells
+  /// around the ends of the face (`xmap_inner_skew_<k>_exb`, ...), if the
+  /// grid has them, and does the neighbour have that of the same face?
+  std::unique_ptr<FaceEnds> exb_ends;
+  std::vector<Field3D> exb_ends_there;
   /// Where each face is between the two cell centres (`xmap_inner_face`,
   /// ...): one half if the grid does not say
   std::vector<Field3D> faces;

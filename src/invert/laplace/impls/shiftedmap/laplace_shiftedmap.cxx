@@ -142,6 +142,23 @@ LaplaceShiftedMap::LaplaceShiftedMap(Options* opt, const CELL_LOC loc, Mesh* mes
     for (auto& value : radial[s]) {
       value /= length_unit;
     }
+    // Stencils of the correction for skewed faces
+    skew[s].resize(ncells);
+    for (int k = 0;; ++k) {
+      const std::string prefix = "xmap_" + side + "_skew_" + std::to_string(k);
+      if (not localmesh->sourceHasVar(prefix + "_w")) {
+        break;
+      }
+      const auto at = cells(prefix);
+      const auto w = read(prefix + "_w", true);
+      const auto wr = (s < 2) ? w : read(prefix + "_wr", true);
+      const auto turn = read(prefix + "_dzeta", false);
+      for (std::size_t u = 0; u < at.size(); ++u) {
+        if (at[u] >= 0 and (w[u] != 0.0 or wr[u] != 0.0)) {
+          skew[s][u].push_back({at[u], w[u] / length_unit, wr[u] / length_unit, turn[u]});
+        }
+      }
+    }
   }
   volume = gather(DC(coords->J()) * DC(coords->dx()) * DC(coords->dy()));
   g33 = gather(DC(coords->g33()));
@@ -241,6 +258,16 @@ void LaplaceShiftedMap::factorise() {
   solvers.assign(nmodes, nullptr);
   matrices.assign(nmodes, nullptr);
   const auto size = static_cast<PetscInt>(2 * domain.size());
+  // Real and imaginary part of each cell: the cell, its four neighbours and
+  // the stencils of its skewed faces
+  std::vector<PetscInt> nonzeros(size);
+  for (std::size_t row = 0; row < domain.size(); ++row) {
+    std::size_t entries = 5;
+    for (const auto& side : skew) {
+      entries += side[domain[row]].size();
+    }
+    nonzeros[2 * row] = nonzeros[(2 * row) + 1] = static_cast<PetscInt>(2 * entries);
+  }
 
   for (int mode = 0; mode < nmodes; ++mode) {
     if (not mine(mode)) {
@@ -248,8 +275,8 @@ void LaplaceShiftedMap::factorise() {
     }
     const BoutReal kwave = mode * TWOPI / zlength;
     Mat& matrix = matrices[mode];
-    // Real and imaginary part of each cell: up to five complex entries a row
-    BOUT_DO_PETSC(MatCreateSeqAIJ(PETSC_COMM_SELF, size, size, 10, nullptr, &matrix));
+    BOUT_DO_PETSC(
+        MatCreateSeqAIJ(PETSC_COMM_SELF, size, size, 0, nonzeros.data(), &matrix));
     const auto add = [&](int row, int column, dcomplex value) {
       const std::array<PetscInt, 2> rows{2 * row, (2 * row) + 1};
       const std::array<PetscInt, 2> columns{2 * column, (2 * column) + 1};
@@ -285,6 +312,20 @@ void LaplaceShiftedMap::factorise() {
           add(static_cast<int>(row), row_of[v],
               weight * dcomplex(std::cos(phase), std::sin(phase)));
           diagonal -= weight;
+          // Correction for skewed faces: the cells around the face, for the
+          // modes that vary in z at the toroidal angle the field line reaches
+          const BoutReal factor = Dg[u] * c_face / (Cg[u] * volume[u]);
+          for (const auto& entry : skew[s][u]) {
+            if (row_of[entry.cell] < 0) {
+              throw BoutException("LaplaceShiftedMap: the stencil of a skewed face of "
+                                  "cell {} reaches a cell outside the domain",
+                                  u);
+            }
+            const BoutReal w = (mode == 0 or s < 2) ? entry.whole : entry.radial;
+            const BoutReal turn = (mode > 0) ? kwave * entry.angle : 0.0;
+            add(static_cast<int>(row), row_of[entry.cell],
+                factor * w * dcomplex(std::cos(turn), std::sin(turn)));
+          }
         } else if (noGradient(kind[v], mode)) {
           continue;
         } else {

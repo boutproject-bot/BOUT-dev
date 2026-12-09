@@ -7,7 +7,10 @@
 #include "bout/boutcomm.hxx"
 #include "bout/boutexception.hxx"
 #include "bout/build_config.hxx"
+#include "bout/constants.hxx"
 #include "bout/coordinates.hxx"
+#include "bout/dcomplex.hxx"
+#include "bout/fft.hxx"
 #include "bout/field2d.hxx"
 #include "bout/field3d.hxx"
 #include "bout/globals.hxx"
@@ -859,43 +862,13 @@ Div_a_Grad_perp_FCI_shiftedmap::Div_a_Grad_perp_FCI_shiftedmap(Mesh* mesh,
       }
       face_coefs.emplace_back(Field3D{coef} / rho_s0);
     }
-    // Correction for skewed faces: the difference of the field between the
-    // two ends of each face, a weighted sum over the cells around them
-    // (xmap_<side>_skew_<k>_x, _y, _w, as zoidberg.shiftedmap.recast_faces
-    // writes them)
-    const std::array<std::string, 4> sides{"inner", "outer", "forward", "backward"};
-    for (std::size_t side = 0; side < sides.size(); ++side) {
-      for (int k = 0;; ++k) {
-        const std::string prefix = fmt::format("xmap_{}_skew_{}_", sides[side], k);
-        if (not mesh->sourceHasVar(prefix + "w")) {
-          break;
-        }
-        if (not skew_gather) {
-          skew_gather = std::make_unique<GlobalField3DAccess>(mesh);
-          for (auto& cells : skew) {
-            cells.resize(mesh->LocalNx * mesh->LocalNy);
-          }
-        }
-        Field2D x{mesh};
-        Field2D y{mesh};
-        Field2D w{mesh};
-        mesh->get(x, prefix + "x", -1.0, false);
-        mesh->get(y, prefix + "y", 0.0, false);
-        mesh->get(w, prefix + "w", 0.0, false);
-        BOUT_FOR_SERIAL(i, mesh->getRegion2D("RGN_NOBNDRY")) {
-          const auto gx = static_cast<int>(std::lround(x[i]));
-          if (w[i] == 0.0 or gx < mesh->xstart or gx >= mesh->GlobalNx - mesh->xstart) {
-            continue;
-          }
-          // Global y index with guard cells, as GlobalField3DAccess expects
-          const auto gy = static_cast<int>(std::lround(y[i])) + mesh->ystart;
-          const auto cell = skew_gather->xyzglobal(gx, gy, 0);
-          skew_gather->request(cell);
-          skew[side][i.ind].emplace_back(cell.ind, w[i] / rho_s0);
-        }
-      }
-    }
-    if (skew_gather) {
+    // Correction for skewed faces: the face's coefficient times the
+    // difference of the field between the two ends of each face, from the
+    // cells around them at the same z
+    skew = std::make_unique<FaceEnds>(mesh, "w", false, 1.0 / rho_s0);
+    if (skew->empty()) {
+      skew.reset();
+    } else {
       auto& options = Options::root()["mesh"]["paralleltransform"];
       skew_limit = options["skew_limit"]
                        .doc("Bound of the correction for skewed faces, relative to "
@@ -1014,34 +987,28 @@ Field3D Div_a_Grad_perp_FCI_shiftedmap::applyFaces(const Field3D& a, const Field
   f_side[2] = map->neighbourAlongField(f, 1);
   f_side[3] = map->neighbourAlongField(f, -1);
 
-  // Correction for skewed faces, from the toroidal average of f and bounded
-  // as in the flat-cell form: C M / sqrt(M^2 + C^2), with M = skew_limit
-  // sqrt(A^2 + (skew_smooth h T)^2), A the two-point term, T the face's
-  // coefficient and h the harmonic mean of |f| in the two cells
-  std::array<std::vector<BoutReal>, 4> correction;
-  if (skew_gather) {
-    const Field3D mean{DC(f)};
-    const auto values = skew_gather->communicate(mean);
+  // Correction for skewed faces, from the cells around each face at the same
+  // z, bounded as in the flat-cell form: C M / sqrt(M^2 + C^2), with M =
+  // skew_limit sqrt(A^2 + (skew_smooth h T)^2), A the two-point term, T the
+  // face's coefficient and h the harmonic mean of |f| in the two cells
+  std::array<Field3D, 4> correction;
+  if (skew) {
+    correction = (*skew)(f);
     for (std::size_t side = 0; side < 4; ++side) {
-      correction[side].assign(mesh->LocalNx * mesh->LocalNy, 0.0);
-      const Field3D mean_side{DC(f_side[side])};
-      BOUT_FOR_SERIAL(i, mesh->getRegion2D("RGN_NOBNDRY")) {
-        BoutReal raw = 0.0;
-        for (const auto& [cell, weight] : skew[side][i.ind]) {
-          raw += weight * values[IndG3D(cell)];
-        }
+      BOUT_FOR_SERIAL(i, f.getRegion("RGN_NOBNDRY")) {
+        const BoutReal raw = correction[side][i];
         if (raw == 0.0) {
           continue;
         }
-        const BoutReal own = mean(i.x(), i.y(), 0);
-        const BoutReal other = mean_side(i.x(), i.y(), 0);
-        const BoutReal coef = face_coefs[side](i.x(), i.y(), 0);
+        const BoutReal own = f[i];
+        const BoutReal other = f_side[side][i];
+        const BoutReal coef = face_coefs[side][i];
         const BoutReal harmonic = 2.0 * std::abs(own) * std::abs(other)
                                   / (std::abs(own) + std::abs(other) + 1e-300);
         const BoutReal bound =
             skew_limit
             * std::sqrt(SQ(coef * (other - own)) + SQ(skew_smooth * harmonic * coef));
-        correction[side][i.ind] = raw * bound / std::sqrt(SQ(bound) + SQ(raw) + 1e-300);
+        correction[side][i] = raw * bound / std::sqrt(SQ(bound) + SQ(raw) + 1e-300);
       }
     }
   }
@@ -1051,15 +1018,13 @@ Field3D Div_a_Grad_perp_FCI_shiftedmap::applyFaces(const Field3D& a, const Field
   const auto& dx = coord->dx();
   const auto& dy = coord->dy();
   const auto& dz = coord->dz();
-  const int nz = mesh->LocalNz;
   BOUT_FOR(i, f.getRegion("RGN_NOBNDRY")) {
     BoutReal flow = 0.0;
     for (std::size_t side = 0; side < 4; ++side) {
       // Into the cell. With upwinding a is taken from the side with the
       // larger f, where the diffusive flux comes from
-      const BoutReal gradient =
-          face_coefs[side][i] * (f_side[side][i] - f[i])
-          + (correction[side].empty() ? 0.0 : correction[side][i.ind / nz]);
+      const BoutReal gradient = face_coefs[side][i] * (f_side[side][i] - f[i])
+                                + (skew ? correction[side][i] : 0.0);
       const BoutReal into = upwinding
                                 ? gradient * ((gradient > 0) ? a_side[side][i] : a[i])
                                 : 0.5 * (a[i] + a_side[side][i]) * gradient;
@@ -1072,6 +1037,105 @@ Field3D Div_a_Grad_perp_FCI_shiftedmap::applyFaces(const Field3D& a, const Field
     result[i] = flow / (J[i] * dx[i] * dy[i]);
   }
   return result;
+}
+
+FaceEnds::FaceEnds(Mesh* mesh, const std::string& weights, bool along_field,
+                   BoutReal scale)
+    : mesh(mesh), along_field(along_field) {
+  const std::array<std::string, 4> sides{"inner", "outer", "forward", "backward"};
+  for (std::size_t side = 0; side < sides.size(); ++side) {
+    for (int k = 0;; ++k) {
+      const std::string prefix = fmt::format("xmap_{}_skew_{}_", sides[side], k);
+      if (not mesh->sourceHasVar(prefix + weights)) {
+        break;
+      }
+      if (not gather) {
+        gather = std::make_unique<GlobalField3DAccess>(mesh);
+        for (auto& cells : entries) {
+          cells.resize(mesh->LocalNx * mesh->LocalNy);
+        }
+      }
+      Field2D x{mesh};
+      Field2D y{mesh};
+      Field2D w{mesh};
+      Field2D angle{0.0, mesh};
+      mesh->get(x, prefix + "x", -1.0, false);
+      mesh->get(y, prefix + "y", 0.0, false);
+      mesh->get(w, prefix + weights, 0.0, false);
+      if (along_field) {
+        mesh->get(angle, prefix + "dzeta", 0.0, false);
+      }
+      BOUT_FOR_SERIAL(i, mesh->getRegion2D("RGN_NOBNDRY")) {
+        const auto gx = static_cast<int>(std::lround(x[i]));
+        if (w[i] == 0.0 or gx < mesh->xstart or gx >= mesh->GlobalNx - mesh->xstart) {
+          continue;
+        }
+        // Global y index with guard cells, as GlobalField3DAccess expects.
+        // The whole column of the cell
+        const auto gy = static_cast<int>(std::lround(y[i])) + mesh->ystart;
+        for (int z = 0; z < mesh->LocalNz; ++z) {
+          gather->request(gather->xyzglobal(gx, gy, z));
+        }
+        entries[side][i.ind].push_back(
+            {gather->xyzglobal(gx, gy, 0).ind, w[i] * scale, angle[i]});
+      }
+    }
+  }
+}
+
+FaceEnds::~FaceEnds() = default;
+
+std::array<Field3D, 4> FaceEnds::operator()(const Field3D& f) const {
+  std::array<Field3D, 4> sums;
+  for (auto& sum : sums) {
+    sum = zeroFrom(f);
+  }
+  if (not gather) {
+    return sums;
+  }
+  const auto values = gather->communicate(f);
+  const int nz = mesh->LocalNz;
+  if (not along_field or nz == 1) {
+    for (std::size_t side = 0; side < 4; ++side) {
+      BOUT_FOR_SERIAL(i, f.getRegion("RGN_NOBNDRY")) {
+        for (const auto& entry : entries[side][i.ind / nz]) {
+          sums[side][i] += entry.weight * values[IndG3D(entry.column + i.z())];
+        }
+      }
+    }
+    return sums;
+  }
+  // Each cell's column shifted to the angle along the field line, as the
+  // parallel slices are: in Fourier space, each column transformed once
+  const BoutReal kwave = TWOPI / getUniform(f.getCoordinates()->zlength());
+  std::map<int, std::vector<dcomplex>> modes;
+  std::vector<BoutReal> column(nz);
+  std::vector<dcomplex> sum(nz / 2 + 1);
+  for (std::size_t side = 0; side < 4; ++side) {
+    BOUT_FOR_SERIAL(i, mesh->getRegion2D("RGN_NOBNDRY")) {
+      if (entries[side][i.ind].empty()) {
+        continue;
+      }
+      std::fill(sum.begin(), sum.end(), dcomplex{0.0, 0.0});
+      for (const auto& entry : entries[side][i.ind]) {
+        auto [at, added] = modes.try_emplace(entry.column);
+        if (added) {
+          for (int z = 0; z < nz; ++z) {
+            column[z] = values[IndG3D(entry.column + z)];
+          }
+          at->second.resize(nz / 2 + 1);
+          rfft(column.data(), nz, at->second.data());
+        }
+        for (int m = 0; m <= nz / 2; ++m) {
+          const BoutReal turn = m * kwave * entry.angle;
+          sum[m] +=
+              entry.weight * dcomplex{std::cos(turn), std::sin(turn)} * at->second[m];
+        }
+      }
+      irfft(sum.data(), nz, &sums[side](i.x(), i.y(), 0));
+    }
+  }
+  return sums;
 }
 
 bool ExBAdvectionShiftedMap::available(Mesh* mesh) {
@@ -1129,6 +1193,31 @@ ExBAdvectionShiftedMap::ExBAdvectionShiftedMap(Mesh* mesh, BoutReal length_unit,
     }
   }
 
+  // The poloidal flows from the cells around the ends of the faces, each at
+  // the angle along the field line to it, where the grid has them
+  if (has_poloidal) {
+    exb_ends = std::make_unique<FaceEnds>(mesh, "exb", true, field_unit / length_unit);
+  }
+  if (exb_ends and exb_ends->empty()) {
+    exb_ends.reset();
+  }
+  if (exb_ends) {
+    // Does the neighbour on each side have the flow through the same face?
+    std::vector<Field3D> here(4);
+    for (std::size_t side = 0; side < 4; ++side) {
+      here[side] = Field3D{0.0, mesh};
+      BOUT_FOR(i, here[side].getRegion("RGN_NOBNDRY")) {
+        here[side][i] = exb_ends->has(side, i.ind / mesh->LocalNz) ? 1.0 : 0.0;
+      }
+    }
+    exb_ends_there.resize(4);
+    Field3D unused;
+    map->radialNeighbours(here[1], exb_ends_there[0], unused);
+    map->radialNeighbours(here[0], unused, exb_ends_there[1]);
+    exb_ends_there[2] = map->neighbourAlongField(here[3], 1);
+    exb_ends_there[3] = map->neighbourAlongField(here[2], -1);
+  }
+
   // The flux of curl(b / B) through the faces, [length / field] as well
   Field2D along_z{mesh};
   has_curvature = (mesh->get(along_z, "curl_z", 0.0, false) == 0);
@@ -1144,6 +1233,8 @@ ExBAdvectionShiftedMap::ExBAdvectionShiftedMap(Mesh* mesh, BoutReal length_unit,
     }
   }
 }
+
+ExBAdvectionShiftedMap::~ExBAdvectionShiftedMap() = default;
 
 Field3D ExBAdvectionShiftedMap::operator()(
     const Field3D& n_in, const Field3D& f_in, bool boundary_flux, bool poloidal,
@@ -1236,6 +1327,22 @@ Field3D ExBAdvectionShiftedMap::operator()(
     ends_side[1] = neighbours(ends[1], false, true);
   }
 
+  // Where the grid has them, the poloidal flows from the cells around the
+  // ends of the faces, each cell at the toroidal angle the field line from
+  // this cell reaches. Those of the neighbour through the same face, with
+  // the sign of the flow out of this cell
+  const int nz = mesh->LocalNz;
+  std::array<Field3D, 4> stencil;
+  std::vector<Field3D> stencil_other(4);
+  const bool stencils = poloidal and exb_ends;
+  if (stencils) {
+    stencil = (*exb_ends)(f);
+    stencil_other[0] = -neighbours(stencil[1], true, false)[0];
+    stencil_other[1] = -neighbours(stencil[0], true, false)[1];
+    stencil_other[2] = -neighbours(stencil[3], false, true)[2];
+    stencil_other[3] = -neighbours(stencil[2], false, true)[3];
+  }
+
   // Outwards through each side: towards the outer and the forward neighbour
   // or against that direction
   const std::array<BoutReal, 4> towards{-1.0, 1.0, 1.0, -1.0};
@@ -1262,7 +1369,8 @@ Field3D ExBAdvectionShiftedMap::operator()(
       }
       const BoutReal coef = coefs[side][i];
       const BoutReal poloidal_coef = poloidal ? poloidal_coefs[side][i] : 0.0;
-      if (coef == 0.0 and poloidal_coef == 0.0) {
+      const bool from_stencil = stencils and exb_ends->has(side, i.ind / nz);
+      if (coef == 0.0 and poloidal_coef == 0.0 and not from_stencil) {
         continue;
       }
       const Field3D& fs = f_side[side];
@@ -1270,7 +1378,12 @@ Field3D ExBAdvectionShiftedMap::operator()(
       const BoutReal face_up = 0.25 * (f[i] + f[zp] + fs[i] + fs[zp]);
       const BoutReal face_down = 0.25 * (f[i] + f[zm] + fs[i] + fs[zm]);
       BoutReal flow = coef * (face_up - face_down);
-      if (poloidal) {
+      if (from_stencil) {
+        const BoutReal own = stencil[side][i];
+        const BoutReal other =
+            (exb_ends_there[side][i] > 0.5) ? stencil_other[side][i] : own;
+        flow += dz[i] * 0.5 * (own + other);
+      } else if (poloidal) {
         // A radial boundary cell has no neighbours along the field
         const BoutReal own = ends[direction][i];
         const BoutReal other = to_boundary ? own : ends_side[direction][side][i];

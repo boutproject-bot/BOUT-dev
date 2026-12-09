@@ -75,7 +75,15 @@ const RegisterLaplace<LaplaceShiftedMap> registerlaplaceshiftedmap(LAPLACE_SHIFT
 ///   cell and its neighbour at the toroidal angle the field line reaches,
 ///   which is a phase factor for a Fourier mode;
 /// - for the modes that vary in z, the direction across the field within
-///   the flux surface is the z direction: - k_z^2 g33 x.
+///   the flux surface is the z direction: - k_z^2 g33 x;
+/// - with the stencils of the correction for skewed faces in the grid
+///   (`xmap_<side>_skew_<k>_x`, `_y`, `_w`, `_wr`, `_dzeta`, see
+///   zoidberg.shiftedmap.recast_faces), a face between two cells also takes
+///   the difference of the field between its two ends: for the mode without
+///   variation the weights `_w`, as Div_a_Grad_perp_FCI_shiftedmap without
+///   its bound (the solve is linear), and for the other modes on the faces
+///   along the field the weights `_wr` of the radial part, each cell at the
+///   toroidal angle (`_dzeta`) the field line reaches.
 ///
 /// Every processor gets the data of all, and the modes are shared out among
 /// the processors: each factorises one sparse matrix for each of its modes
@@ -164,6 +172,14 @@ private:
   std::array<std::vector<BoutReal>, 4> whole;  ///< coefficient, mode without variation
   std::array<std::vector<BoutReal>, 4> radial; ///< coefficient, the other modes
   std::array<std::vector<BoutReal>, 4> angle;  ///< toroidal angle to the neighbour
+  /// A cell of the stencil of a skewed face and its weights
+  struct SkewEntry {
+    int cell;        ///< global cell number
+    BoutReal whole;  ///< weight for the mode without variation in z
+    BoutReal radial; ///< weight for the other modes
+    BoutReal angle;  ///< toroidal angle to the cell along the field line
+  };
+  std::array<std::vector<std::vector<SkewEntry>>, 4> skew; ///< [side][cell]
   std::vector<BoutReal> volume;                ///< J dx dy
   std::vector<BoutReal> g33;
   std::vector<int> kind;   ///< xmap_boundary: 0 for a cell of the domain
