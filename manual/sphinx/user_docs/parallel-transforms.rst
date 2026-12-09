@@ -271,14 +271,18 @@ In brief:
   takes the outer wall hits only; set ``mesh:inner_x = true`` to include
   the inner wall hits. ``mesh:lower_y`` and ``mesh:upper_y`` are only read
   on meshes that are not FCI.
-- `FV::Div_a_Grad_perp_FCI::create` returns an implementation that applies
+- `FV::Div_a_Grad_perp_FCI_unstructured::create` returns the perpendicular
+  diffusion operator of unstructured meshes (`FV::Div_a_Grad_perp_FCI` is
+  for structured meshes only), which applies
   sparse matrices from the grid file (node-centred finite volumes in the
   poloidal plane). Upwinding uses a reconstruction of ``a`` from the side
   with the larger value (zoidberg writes the order-4 fit around that node,
   evaluated at the face point), and the flow diagnostics are the R and Z
   components of the cell-averaged flux vector; both need the optional
-  ``dagp_us_left/right`` and ``dagp_us_flowR/flowZ`` matrices (older grids
-  without them throw on upwinding and return zero flows).
+  ``dagp_us_left/right`` and ``dagp_us_flowR/flowZ`` matrices, which
+  zoidberg writes only on request (``build_grid_data(..., upwinding=True,
+  flows=True)``). They are read on the first call that uses them; such a
+  call on a grid without them throws.
 
 - The grid integer ``wall_layout`` must be 1: grids without it, or with
   another value (written by older zoidberg versions, which stored the wall
@@ -296,7 +300,8 @@ In brief:
   ``wall_out`` (locations ``xin`` and ``xout``, so ``bndry_xin`` and
   ``bndry_xout``, or ``bndry_wall_in`` and ``bndry_wall_out``, set them)
   and the region ``RGN_WALL_NODES``; ``RGN_EVOLVING`` is ``RGN_NOBNDRY``
-  without them. Wall nodes are not evolved; set them with the
+  without them (3D regions only: evolving a ``Field2D`` or ``Vector2D`` on
+  an unstructured mesh is refused). Wall nodes are not evolved; set them with the
   ``dirichlet_node`` boundary condition, which evaluates the value at each
   wall node (``dirichlet`` would place the boundary half way to the
   neighbouring x index, which is not a geometric neighbour here). Any

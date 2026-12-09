@@ -1,6 +1,6 @@
 // K2 parallel conduction with a variable coefficient on a gmsh grid with
 // centroid unknowns and Dirichlet walls: conservation (wall flux) and
-// dissipation. See runtest.
+// dissipation. See test_k2_energy_unstructured.py.
 
 #include "bout/bout.hxx"
 #include "bout/boutcomm.hxx"

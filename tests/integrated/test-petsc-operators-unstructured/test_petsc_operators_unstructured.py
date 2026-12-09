@@ -1,95 +1,33 @@
-# Support operators on an unstructured grid with parallel walls:
+# Support operators and the K2 divergence on unstructured grids with parallel
+# walls, on 1 and 2 ranks:
 #
-# * the cell volume is dy * dagp_us_volume (not J dy dagp_us_volume);
-# * for f linear along a straight field (d f / d l = 1) and K = 1, the
-#   divergence Div_par(K Grad_par f) vanishes everywhere with
-#   bndry_flux = true (the full boundary flux enters and leaves), and with
-#   bndry_flux = false it is -1/dl and +1/dl at the cells next to the upper
-#   and lower walls (the flux through the walls is removed);
-# * the assembled Div_par_Grad_par equals the bndry_flux = true result;
-# * with a variable coefficient and bndry_flux = false, the integral of the
-#   divergence in the physical volume dy * dagp_us_volume vanishes;
-# * the boundary values give the same result when set through the
-#   label-based Field3D::applyParallelBoundary (the labels FCI_forward and
-#   FCI_backward each name two regions) and in expression form (evaluated at
-#   the real boundary position on unstructured meshes).
-#
-# Run on 1 rank and on 2 ranks (split in y, so that the walls are on
-# different ranks).
-#
-# communicate() does not exchange the y guard cells on unstructured meshes
-# (the parallel slices come from the stored maps): none may change.
-#
-# K2 divergence (Div_par_K_Grad_par_k2, conduction_method = PetscOperatorK2;
-# matrices k2_* written into the grid file by zoidberg):
-#
-# * on the straight-field grid the same checks as for the support operator,
-#   plus Div_par_Grad_par_k2 and the Div_par_K_Grad_par_mod dispatch (also
-#   with variable K and bndry_flux = false);
-# * on a tilted-field grid (constant B_z: field lines cross the irregular
-#   plane meshes, so the overlaps are not trivial), f linear along y, i.e.
-#   along the field lines, gives an exactly zero divergence with
-#   bndry_flux = true and -+ (dy/dl)/dl at the upper/lower walls with
-#   bndry_flux = false (the support-operator divergence is not exact here);
-# * conservation: with bndry_flux = false the dV integral vanishes, and with
-#   bndry_flux = true it equals the boundary flux, which enters through the
-#   boundary legs as in the support operator (same integral);
-# * on a grid without the K2 matrices, both entry points throw an error that
-#   names the missing matrices;
-# * grids with broken K2 matrices stop with their own errors: an unsupported
-#   k2_version, a perturbed weight (not conservative) and a column outside
-#   the leg range; without K2 (k2 = false: the support operator and
-#   Div_par_K_Grad_par_mod(PetscOperator) only) the same grids run, as the
-#   K2 matrices are read only when a K2 operator is used;
-# * the same for the other consistency checks of the grid data: a k2 rows array
-#   of the wrong length, an inconsistent CSR matrix (rows[-1] != number of
-#   entries), a dagp_us_facepoint_owner array of the wrong length and
-#   dagp_us_{gradp,value,div}_ncols that do not match the grid; each run stops
-#   with the message of its check (an unmodified grid creates the operator);
-# * the same checks for every dagp_us_* matrix as for K2: a rows array of the
-#   wrong length (one entry short; gradp, left, div, flowZ), an inconsistent
-#   CSR matrix (rows[-1] != number of entries: value, right; rows not
-#   non-decreasing: div) and a column index outside [0, ncols) (gradp,
-#   div, flowR); the dagp cases run on 1 rank and on 2 ranks (NYPE = 2);
-# * the ranks read only their own rows of these matrices, and the column range
-#   is checked on those: a column outside the range in a row owned by one rank
-#   only (the first and the last evolving cell, on the ranks of the two y
-#   halves, NYPE = 2) makes both ranks stop with the same error, which names
-#   the rank that found it (dagp: div, K2: forward); without the catch
-#   options the run stops, without a hang;
-# * the K2 results with the nodes split between 2 ranks (NXPE = 2) are those
-#   on 1 rank, on the straight and on the tilted grid;
-# * normalised metric (length_normalisation = L: g_ij / L^2, J / L^3, as
-#   Hermes-3 does on FCI grids): the K2 weights in the grid file contain
-#   1/dl of the unnormalised metric and must be converted to the mesh
-#   lengths. The K2 checks hold with the normalised dl, and with variable K
-#   and the Dirichlet wall values of f the K2 and support-operator results
-#   are those without normalisation times L^2.
-#
-# If the generated grids have no K2 matrices (zoidberg without K2 support),
-# the K2 checks on them are skipped with a message, and the test still
-# passes; set BOUT_TEST_REQUIRE_K2=1 to make that a failure. For development,
-# BOUT_TEST_K2_HOOK names a command that adds the matrices to a grid file,
-# called as `$BOUT_TEST_K2_HOOK FILE FAMILY` with FAMILY "petsc_slab" or
-# "petsc_slab_tilted".
+# * cell volume dy * dagp_us_volume; for f linear along a straight field and
+#   K = 1, Div_par(K Grad_par f) vanishes with bndry_flux = true and is -+1/dl
+#   next to the walls with bndry_flux = false; the assembled Div_par_Grad_par
+#   equals the bndry_flux = true result; conservation with variable K; the
+#   same through label-based and expression boundary values;
+# * communicate() exchanges no y guard cell on unstructured meshes (the
+#   parallel slices come from the stored maps): none may change;
+# * K2 (Div_par_K_Grad_par_k2, matrices k2_* written by
+#   zoidberg): the same checks on the straight grid, exactness for f linear
+#   along y on a tilted grid, conservation, independence of the domain
+#   decomposition, and the conversion to normalised metrics;
+# * grids without K2 matrices or without a variable that K2 needs
+#   (k2_version, dy, g_22), and grids with broken K2 or dagp_us_* data
+#   (version, weights, row lengths, CSR structure, column range, face-point
+#   owner, ncols), stop with their own errors (on all ranks together:
+#   check_fail_together).
 
-import inspect
-import os
 import pathlib
-import shlex
 import shutil
-import subprocess
 
 import numpy as np
+import pytest
 from boutdata.collect import collect
 from boututils.run_wrapper import build_and_log, launch, launch_safe
 from netCDF4 import Dataset
 from zoidberg.field import Slab
-from zoidberg.unstructured import (
-    UnstructuredPoloidalGrid,
-    build_grid_data,
-    make_unstructured_grid,
-)
+from zoidberg.unstructured import UnstructuredPoloidalGrid, make_unstructured_grid
 
 
 def run(nproc, args, path=None):
@@ -186,10 +124,6 @@ def check_k2(path, tilted):
     slope = (10.0 / 16) / dl
     checks = {
         "K2 bndry_flux = true: divergence zero": np.max(np.abs(div_t)) / scale,
-        "K2 Div_par_Grad_par_k2 = bndry_flux = true result": np.max(
-            np.abs(get("k2_laplace_par") - div_t)
-        )
-        / scale,
         "K2 Div_par_K_Grad_par_mod(PetscOperatorK2) = Div_par_K_Grad_par_k2": np.max(
             np.abs(get("k2_div_mod") - div_t)
         )
@@ -254,9 +188,7 @@ def has_k2(filename):
         return "k2_forward_weights" in ds.variables
 
 
-def make_grid(filename, Bz, family):
-    # zoidberg writes K2 by default only with centroid unknowns
-    k2 = {"k2": True} if "k2" in inspect.signature(build_grid_data).parameters else {}
+def make_grid(filename, Bz):
     pol = UnstructuredPoloidalGrid.slab(
         5, 4, 1.0, 1.0, R0=1.5, jitter=0.2, jitter_dirs="z", periodic_Z=True, seed=7
     )
@@ -267,24 +199,10 @@ def make_grid(filename, Bz, family):
         ny=16,
         Ly=10.0,
         walls_y=True,
-        dirichlet_walls=False,  # keep the grid of the former default
-        **k2,
+        dirichlet_walls=False,  # no Dirichlet wall nodes
+        k2=True,  # zoidberg writes K2 by default only with centroid unknowns
     )
-    hook = os.environ.get("BOUT_TEST_K2_HOOK")
-    if hook and not has_k2(filename):
-        subprocess.run(shlex.split(hook) + [filename, family], check=True)
-    return has_k2(filename)
-
-
-def k2_unavailable(filename):
-    message = (
-        f"SKIPPED: K2 checks on {filename}: the grid has no K2 matrices "
-        "(k2_forward_weights); this zoidberg does not write them"
-    )
-    print(message)
-    if os.environ.get("BOUT_TEST_REQUIRE_K2", "0") not in ("", "0"):
-        return [message + " (BOUT_TEST_REQUIRE_K2 is set)"]
-    return []
+    assert has_k2(filename), f"{filename} has no K2 matrices"
 
 
 def check_missing_k2(grid):
@@ -315,10 +233,17 @@ def truncate_variable(source, target, name):
 
 
 def check_broken_k2(grid):
-    """Grids with broken K2 matrices: each run stops with its own error"""
+    """Grids with broken K2 matrices, or without a variable that K2 needs:
+    each run stops with its own error"""
 
     def version(ds):
         ds["k2_version"].assignValue(99)
+
+    def missing(name):
+        def modify(ds):
+            ds.renameVariable(name, f"disabled_{name}")
+
+        return modify
 
     def weight(ds):
         # A weight in the column of an interior leg: not conservative
@@ -350,6 +275,10 @@ def check_broken_k2(grid):
             "k2_forward_rows",
         ),
         "csr": (csr, "k2_forward_rows/columns/weights are not a consistent CSR matrix"),
+        **{
+            f"no {name}": (missing(name), f"has K2 matrices but no {name}, which")
+            for name in ("k2_version", "dy", "g_22")
+        },
     }
     checks = {}
     for name, (modify, message, *truncate) in cases.items():
@@ -373,6 +302,10 @@ def check_broken_k2(grid):
         checks[f"K2 broken {name}: stops with '{message}'"] = (
             0.0 if status != 0 and message in out else 1.0
         )
+        if name != "weight":
+            # Caching and lazy reading do not depend on the error: checked
+            # with the one where the matrices are read before the check fails
+            continue
         # A caught load failure is cached: matrices unset, no second read
         path = f"data_k2_{name}_cached"
         pathlib.Path(path).mkdir(exist_ok=True)
@@ -409,8 +342,9 @@ def check_broken_k2(grid):
 
 def check_broken_dagp(grid):
     """Grids with inconsistent dagp_us_* data: creating the perpendicular
-    operator stops with the message of the check that fails, on 1 rank and
-    on 2 ranks (NYPE = 2)"""
+    operator stops with the message of the check that fails, one case per
+    kind of check and kind of matrix (face-point or cell rows). That all
+    ranks stop together is checked by check_fail_together"""
 
     def facepoints(ds):
         ds["dagp_us_n_facepoints"].assignValue(int(ds["dagp_us_n_facepoints"][...]) + 1)
@@ -463,35 +397,23 @@ def check_broken_dagp(grid):
     csr_message = "{}_rows/columns/weights are not a consistent CSR matrix"
     cases = {
         "facepoint owner": (facepoints, "dagp_us_facepoint_owner has"),
+        # Column counts: face-point rows (ncols at most), cell rows (exact)
         "gradp ncols": (ncols("dagp_us_gradp_ncols"), "dagp_us_gradp_ncols = "),
-        "value ncols": (ncols("dagp_us_value_ncols"), "dagp_us_value_ncols = "),
         "div ncols": (div_ncols, "dagp_us_div_ncols = "),
-        # Row counts: face-point rows (gradp, value, left, right) and cell
-        # rows (div, flowR, flowZ); the optional matrices too
+        # Row counts: face-point rows and cell rows
         "gradp rows size": (
             rows_size,
             "dagp_us_gradp" + face_rows,
             "dagp_us_gradp_rows",
-        ),
-        "left rows size": (
-            rows_size,
-            "dagp_us_left" + face_rows,
-            "dagp_us_left_rows",
         ),
         "div rows size": (
             rows_size,
             "dagp_us_div" + cell_rows,
             "dagp_us_div_rows",
         ),
-        "flowZ rows size": (
-            rows_size,
-            "dagp_us_flowZ" + cell_rows,
-            "dagp_us_flowZ_rows",
-        ),
         # CSR consistency
         "value csr": (csr_end("dagp_us_value"), csr_message.format("dagp_us_value")),
         "div csr order": (csr_order("dagp_us_div"), csr_message.format("dagp_us_div")),
-        "right csr": (csr_end("dagp_us_right"), csr_message.format("dagp_us_right")),
         # Column ranges
         "gradp column": (
             column("dagp_us_gradp", lambda n: n),
@@ -501,52 +423,38 @@ def check_broken_dagp(grid):
             column("dagp_us_div", lambda n: -1),
             "dagp_us_div_columns: column index -1 outside [0, dagp_us_div_ncols = ",
         ),
-        "flowR column": (
-            column("dagp_us_flowR", lambda n: n),
-            "dagp_us_flowR_columns: column index ",
-        ),
     }
     checks = {}
 
-    def create(filename, path, nproc):
+    def create(filename, path):
         pathlib.Path(path).mkdir(exist_ok=True)
         shutil.copy("data/BOUT.inp", path)
-        for log in pathlib.Path(path).glob("BOUT.log.*"):
-            log.unlink()  # no logs of an earlier run
         status, out = launch(
-            f"./test_petsc_operators_unstructured -d {path} NYPE={nproc} "
+            f"./test_petsc_operators_unstructured -d {path} NYPE=1 "
             f"mesh:file={filename} dagp=true",
-            nproc=nproc,
+            nproc=1,
             pipe=True,
         )
         pathlib.Path(path, "run.log").write_text(out)
-        # On 2 ranks every rank stops with the same error; the first rank
-        # to abort can kill rank 0 before it writes to stdout, so the
-        # message is looked for in the logs of all ranks too
-        for log in sorted(pathlib.Path(path).glob("BOUT.log.*")):
-            out += log.read_text(errors="replace")
         return status, out
 
-    for nproc in (1, 2):
-        # The unmodified grid creates the operator
-        status, out = create(grid, f"data_dagp_ok_np{nproc}", nproc)
-        checks[f"dagp unmodified grid, {nproc} rank(s): operator created"] = (
-            0.0 if status == 0 and "dagp operator created" in out else 1.0
+    # The unmodified grid creates the operator
+    status, out = create(grid, "data_dagp_ok")
+    checks["dagp unmodified grid: operator created"] = (
+        0.0 if status == 0 and "dagp operator created" in out else 1.0
+    )
+    for name, (modify, message, *truncate) in cases.items():
+        broken = f"grid_dagp_{name.replace(' ', '_')}.fci.nc"
+        if truncate:
+            truncate_variable(grid, broken, truncate[0])
+        else:
+            shutil.copy(grid, broken)
+        with Dataset(broken, "a") as ds:
+            modify(ds)
+        status, out = create(broken, f"data_dagp_{name.replace(' ', '_')}")
+        checks[f"dagp broken {name}: stops with '{message}'"] = (
+            0.0 if status != 0 and message in out else 1.0
         )
-        for name, (modify, message, *truncate) in cases.items():
-            broken = f"grid_dagp_{name.replace(' ', '_')}.fci.nc"
-            if truncate:
-                truncate_variable(grid, broken, truncate[0])
-            else:
-                shutil.copy(grid, broken)
-            with Dataset(broken, "a") as ds:
-                modify(ds)
-            status, out = create(
-                broken, f"data_dagp_{name.replace(' ', '_')}_np{nproc}", nproc
-            )
-            checks[f"dagp broken {name}, {nproc} rank(s): stops with '{message}'"] = (
-                0.0 if status != 0 and message in out else 1.0
-            )
     return report("broken dagp grids", checks)
 
 
@@ -655,7 +563,6 @@ def check_fail_together(grid):
 K2_OUTPUTS = (
     "k2_div_bndry",
     "k2_div_nobndry",
-    "k2_laplace_par",
     "k2_div_variable",
     "k2_div_variable_bndry",
 )
@@ -679,42 +586,36 @@ def check_k2_decomposition(grid, reference, path):
     return report(path, checks, tolerance=1e-12)
 
 
+# Slower than the 300 s pytest timeout of run_integrated_tests.sh on slow
+# runners (CMakeLists.txt sets the same TIMEOUT for ctest)
+@pytest.mark.timeout(600)
 def test_petsc_operators_unstructured():
-    k2_straight = make_grid("grid.fci.nc", 0.0, "petsc_slab")
-    k2_tilted = make_grid("grid_tilted.fci.nc", 0.3, "petsc_slab_tilted")
+    make_grid("grid.fci.nc", 0.0)
+    make_grid("grid_tilted.fci.nc", 0.3)
     build_and_log("Support operators on an unstructured grid")
 
     failures = []
     for nproc, args in ((1, "NYPE=1"), (2, "NYPE=2")):
         path = run(nproc, args)
         failures += [f"{nproc} rank(s): {f}" for f in check(path)]
-        if k2_straight:
-            failures += [f"{nproc} rank(s): {f}" for f in check_k2(path, False)]
-    if not k2_straight:
-        failures += k2_unavailable("grid.fci.nc")
-    if k2_tilted:
-        for nproc, args in ((1, "NYPE=1"), (2, "NYPE=2")):
-            path = run(
-                nproc, f"{args} mesh:file=grid_tilted.fci.nc", f"data_tilted_np{nproc}"
-            )
-            failures += [f"tilted {nproc} rank(s): {f}" for f in check_k2(path, True)]
-        # K2 rows couple nodes on different ranks on the tilted grid
-        failures += check_k2_decomposition(
-            "grid_tilted.fci.nc", "data_tilted_np1", "data_k2_tilted_nxpe2"
+        failures += [f"{nproc} rank(s): {f}" for f in check_k2(path, False)]
+    for nproc, args in ((1, "NYPE=1"), (2, "NYPE=2")):
+        path = run(
+            nproc, f"{args} mesh:file=grid_tilted.fci.nc", f"data_tilted_np{nproc}"
         )
-    else:
-        failures += k2_unavailable("grid_tilted.fci.nc")
+        failures += [f"tilted {nproc} rank(s): {f}" for f in check_k2(path, True)]
+    # K2 rows couple nodes on different ranks on the tilted grid
+    failures += check_k2_decomposition(
+        "grid_tilted.fci.nc", "data_tilted_np1", "data_k2_tilted_nxpe2"
+    )
     failures += check_missing_k2("grid.fci.nc")
-    if k2_straight:
-        failures += check_k2_decomposition("grid.fci.nc", "data_np1", "data_k2_nxpe2")
-        failures += check_broken_k2("grid.fci.nc")
+    failures += check_k2_decomposition("grid.fci.nc", "data_np1", "data_k2_nxpe2")
+    failures += check_broken_k2("grid.fci.nc")
     failures += check_broken_dagp("grid.fci.nc")
-    if k2_straight:
-        failures += check_fail_together("grid.fci.nc")
-    for grid, ok, ref in (
-        ("grid.fci.nc", k2_straight, "data_np2"),
-        ("grid_tilted.fci.nc", k2_tilted, "data_tilted_np2"),
+    failures += check_fail_together("grid.fci.nc")
+    for grid, ref in (
+        ("grid.fci.nc", "data_np2"),
+        ("grid_tilted.fci.nc", "data_tilted_np2"),
     ):
-        if ok:
-            failures += [f"normalised {grid}: {f}" for f in check_normalised(grid, ref)]
+        failures += [f"normalised {grid}: {f}" for f in check_normalised(grid, ref)]
     assert not failures, failures

@@ -12,7 +12,7 @@
 # * kappa and T: smooth functions of R, Z and y (T with other values on the
 #   parallel walls), the divergence with and without the parallel wall flux.
 #
-# Check (tolerance fixed before the first run): the K2 divergence on the
+# Check: the K2 divergence on the
 # evolving cells and on the wall cells, matched by cell_number, is that on
 # 1 rank to REL_TOL relative (to the largest value on 1 rank) for
 # NXPE x NYPE = 2 x 1, 3 x 1, 2 x 2 and 3 x 2. With NXPE = 3 ranks 0 and 2
@@ -23,11 +23,6 @@
 # that each rank assembles from its own rows of the grid arrays (readLocalCSR)
 # are equal (PETSc MatEqual) to those assembled from the arrays read in full,
 # on 1, 2 (2 x 1) and 4 (2 x 2) ranks.
-#
-# Negative control (temporary source edit, not part of this test): leaving
-# out the wall-cell values of the ranks that hold only wall nodes when the
-# K2 input vectors are built (makePetscCellVector) makes the NXPE = 3 runs
-# fail and keeps the others passing; see the T-103-4B evidence.
 
 import pathlib
 import shutil
@@ -42,7 +37,7 @@ from zoidberg.unstructured import UnstructuredPoloidalGrid, make_unstructured_gr
 
 GRID = "grid.fci.nc"
 NY = 8
-REL_TOL = 1e-12  # fixed before the first run
+REL_TOL = 1e-12
 CSR_MATRICES = 11  # forward, backward, K2 x 2, perpendicular operator x 7
 CSR_SPLITS = ((1, 1), (2, 1), (2, 2))  # np = 1, 2, 4
 SPLITS = ((2, 1), (3, 1), (2, 2), (3, 2))  # (NXPE, NYPE)
@@ -84,6 +79,10 @@ def make_grid():
         walls_y=True,
         dirichlet_walls=True,
         wall_placement="ends",
+        # All seven perpendicular-operator matrices, for the CSR identity
+        # check (upwinding and flow matrices are written only on request)
+        upwinding=True,
+        flows=True,
     )
     with Dataset(GRID) as f:
         assert int(f["wall_layout"][...]) == 1
