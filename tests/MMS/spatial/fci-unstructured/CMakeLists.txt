@@ -1,5 +1,5 @@
 # The test is split in four ctest tests (runtest --part), each well within its
-# TIMEOUT; together they run the cases of the former single test.
+# TIMEOUT.
 # - main: structured-comparison cases (NXPE=2, NYPE=2), decomposition
 #   independence, cylinder (perpendicular operator)
 # - k2-cyl: sheared cylinder (parallel operators)

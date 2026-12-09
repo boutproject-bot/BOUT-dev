@@ -383,30 +383,22 @@ bool Mesh::isUnstructured() {
   return *is_unstructured;
 }
 
-int Mesh::wallLayout() {
-  if (!wall_layout.has_value()) {
-    if (source == nullptr) {
-      return 0;
-    }
-    if (!isUnstructured()) {
-      wall_layout = 0;
-      return 0;
-    }
-    int layout{-1};
-    const bool has_layout = sourceHasVar("wall_layout");
-    if (has_layout) {
-      get(layout, "wall_layout", -1);
-    }
-    if (layout != 1) {
-      throw BoutException(
-          "unstructured grids must have wall_layout = 1; regenerate the grid with the "
-          "current zoidberg ({:s})",
-          has_layout ? fmt::format("found wall_layout = {:d}", layout)
-                     : std::string("wall_layout is missing"));
-    }
-    wall_layout = layout;
+void Mesh::checkWallLayout() {
+  if (!isUnstructured()) {
+    return;
   }
-  return *wall_layout;
+  int layout{-1};
+  const bool has_layout = sourceHasVar("wall_layout");
+  if (has_layout) {
+    get(layout, "wall_layout", -1);
+  }
+  if (layout != 1) {
+    throw BoutException(
+        "unstructured grids must have wall_layout = 1; regenerate the grid with the "
+        "current zoidberg ({:s})",
+        has_layout ? fmt::format("found wall_layout = {:d}", layout)
+                   : std::string("wall_layout is missing"));
+  }
 }
 
 int Mesh::wallPlacement() {
@@ -454,7 +446,7 @@ void Mesh::createWallBoundaries() {
   if (!isUnstructured()) {
     return;
   }
-  wallLayout(); // Refuses grids without wall_layout = 1
+  checkWallLayout();
   if (!sourceHasVar("wall_node")) {
     throw BoutException("The unstructured grid has no wall_node");
   }
@@ -462,7 +454,6 @@ void Mesh::createWallBoundaries() {
   get(wall_node, "wall_node", -1.0, false);
 
   Region<Ind3D>::RegionIndices walls;
-  Region<Ind2D>::RegionIndices walls_2d;
   std::array<std::vector<std::pair<int, int>>, 2> nodes; // inner, outer
   BOUT_FOR_SERIAL(i, getRegion3D("RGN_NOBNDRY")) {
     const int kind = ROUND(wall_node[i]);
@@ -481,16 +472,12 @@ void Mesh::createWallBoundaries() {
     }
     walls.push_back(i);
     if (i.z() == zstart) {
-      walls_2d.emplace_back((i.x() * LocalNy) + i.y(), LocalNy, 1);
       nodes[kind - 1].emplace_back(i.x(), i.y());
     }
   }
   addRegion3D("RGN_WALL_NODES", Region<Ind3D>(walls));
-  addRegion2D("RGN_WALL_NODES", Region<Ind2D>(walls_2d));
   addRegion3D("RGN_EVOLVING",
               mask(getRegion3D("RGN_NOBNDRY"), getRegion3D("RGN_WALL_NODES")));
-  addRegion2D("RGN_EVOLVING",
-              mask(getRegion2D("RGN_NOBNDRY"), getRegion2D("RGN_WALL_NODES")));
 
   const std::array<std::pair<const char*, BndryLoc>, 2> sides{
       {{"wall_in", BNDRY_XIN}, {"wall_out", BNDRY_XOUT}}};

@@ -230,6 +230,34 @@ TEST_F(SolverTest, AddField2D) {
   EXPECT_EQ(solver.listField2DNames(), expected_names);
 }
 
+TEST_F(SolverTest, AddField2DUnstructuredRefused) {
+  // Evolved 2D variables are refused on unstructured meshes (their Dirichlet
+  // wall nodes are handled for Field3D only); Field3D is accepted
+  static_cast<FakeMesh*>(bout::globals::mesh)
+      ->setGridDataSource(new FakeGridDataSource({{"unstructured", 1}}));
+  Options options;
+  FakeSolver solver{&options};
+
+  Field2D field{};
+  Vector2D vector{};
+  const std::string refused = "is not supported on unstructured meshes";
+  EXPECT_THAT([&]() { solver.add(field, "field"); },
+              ::testing::ThrowsMessage<BoutException>(
+                  ::testing::HasSubstr("Evolving the 2D variable 'field' " + refused)));
+  EXPECT_THAT([&]() { solver.add(vector, "vector"); },
+              ::testing::ThrowsMessage<BoutException>(
+                  ::testing::HasSubstr("Evolving the 2D variable 'vector' " + refused)));
+  // Constrained 2D variables too
+  EXPECT_THAT([&]() { solver.constraint(field, field, "constrained"); },
+              ::testing::ThrowsMessage<BoutException>(::testing::HasSubstr(
+                  "Evolving the 2D variable 'constrained' " + refused)));
+  EXPECT_EQ(solver.n2Dvars(), 0);
+
+  Field3D field_3d{};
+  EXPECT_NO_THROW(solver.add(field_3d, "field"));
+  EXPECT_EQ(solver.n3Dvars(), 1);
+}
+
 TEST_F(SolverTest, AddField2DMMS) {
   Options options;
   options["mms"] = true;

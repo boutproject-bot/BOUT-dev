@@ -11,7 +11,6 @@
 #include "bout/unused.hxx"
 
 #include <memory>
-#include <optional>
 #include <sstream>
 #include <string>
 
@@ -71,12 +70,6 @@ public:
   BoundaryOpPar(BoundaryOpPar* region) : bndry(region->bndry) {}
   ~BoundaryOpPar() override = default;
 
-protected:
-  /// Mesh is unstructured (checked on first use, as isUnstructured() reads
-  /// the grid source)
-  std::optional<bool> unstructured{};
-
-public:
   // Note: All methods must implement clone, except for modifiers (see below)
   virtual BoundaryOpPar* clone(bout::boundary::BoundaryRegionFCI* region,
                                const std::list<std::string>& args) = 0;
