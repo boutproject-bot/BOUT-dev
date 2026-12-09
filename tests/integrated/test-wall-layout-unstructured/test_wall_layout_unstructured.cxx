@@ -29,13 +29,13 @@ class WallLayoutModel : public PhysicsModel {
   // parallel and perpendicular parts of the right-hand side, and the
   // parallel slices of T at their own cells
   Field3D ddt_T, par, perp, T_yup, T_ydown;
-  std::shared_ptr<FV::Div_a_Grad_perp_FCI> dagp;
+  std::shared_ptr<FV::Div_a_Grad_perp_FCI_unstructured> dagp;
 
 protected:
   int init(bool) override {
     K = FieldFactory::get()->create3D("K", Options::getRoot(), mesh);
     mesh->communicate(K);
-    dagp = FV::Div_a_Grad_perp_FCI::create(mesh, 1.0);
+    dagp = FV::Div_a_Grad_perp_FCI_unstructured::create(mesh, 1.0);
     SOLVE_FOR(T);
     for (auto* f : {&ddt_T, &par, &perp, &T_yup, &T_ydown}) {
       *f = 0.0;

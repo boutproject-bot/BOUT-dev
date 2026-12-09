@@ -509,7 +509,7 @@ int BoutMesh::load() {
   // split and topology: older grids (wall nodes in the x guard cells, large
   // MXG) can otherwise fail there first on several ranks, with an error that
   // does not mention wall_layout. Structured meshes are not affected.
-  wallLayout();
+  checkWallLayout();
   // Likewise refuse a wall_placement other than 0 or 1 (unstructured grids)
   wallPlacement();
   // Unstructured grids store the nodes of each poloidal plane along x
@@ -1206,7 +1206,7 @@ std::set<std::string> BoutMesh::getPossibleBoundaries() const {
 
   // Wall regions inside the x range (Mesh::createWallBoundaries): possible on
   // every rank, whether or not it holds wall nodes
-  if (wall_layout.value_or(0) == 1) {
+  if (is_unstructured.value_or(false)) {
     all_boundaries.insert({"wall_in", "wall_out"});
   }
 

@@ -1,5 +1,5 @@
 // K2 parallel conduction on a grid with Dirichlet wall nodes inside the x
-// range, on any processor split. See runtest.
+// range, on any processor split. See test_k2_walls_unstructured.py.
 
 #include "bout/bout.hxx"
 #include "bout/boutcomm.hxx"

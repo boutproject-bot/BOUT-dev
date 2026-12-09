@@ -121,7 +121,7 @@ public:
   /// @brief Should operator matrices of this space not use the PETSc inode routines?
   ///
   /// Set for unstructured meshes, see @ref PetscOperator.
-  bool noInodes() const { return no_inodes; }
+  bool noInodes() const { return unstructured; }
 
   /// @brief Convert a locally owned stored index to its global PETSc row index.
   ///
@@ -157,10 +157,12 @@ protected:
   /// @param nglobal        Total number of rows across all ranks.
   /// @param stored_indices Mesh-file stored indices for the locally owned rows, in
   ///                       the order they should appear in the PETSc vector.
+  /// Unstructured meshes: checks that @p nglobal is not negative and that the
+  /// stored indices of all ranks are a permutation of [0, nglobal) (collective).
   void buildPermutation(PetscInt nlocal, PetscInt nglobal,
                         const std::vector<int>& stored_indices);
 
-  bool no_inodes{false};   ///< Operators of this space switch off PETSc inode routines.
+  bool unstructured{false}; ///< Space of an unstructured mesh (noInodes, checks).
   PetscInt global_size{0}; ///< Total global row count.
   PetscInt row_start{0};   ///< First global PETSc row owned locally.
   PetscInt row_end{0};     ///< One-past-last global PETSc row owned locally.
@@ -190,7 +192,7 @@ protected:
 /// @c mapOwnedInteriorCells iterates only the evolving interior cells (subset 1) and
 /// provides global PETSc row indices, making it suitable for assembling matrices.
 ///
-/// On unstructured meshes (grid variable @c wall_node, see Mesh::wallLayout) the
+/// On unstructured meshes (grid variable @c wall_node, see Mesh::checkWallLayout) the
 /// wall nodes inside the x range are subsets 2 and 3, not subset 1; their x
 /// guard cells are padding (no cell number). A rank that holds only wall nodes
 /// has no evolving cells (and no leg rows), but owns the rows of its wall cells.
@@ -209,11 +211,12 @@ public:
   ///                             boundary virtual cells. Negative entries are skipped.
   /// @param total_cells          Total number of cells in the global cell space,
   ///                             as computed by the Python weights module.
-  /// @param no_inodes            Operators of this space do not use the PETSc inode
-  ///                             routines (unstructured meshes).
+  /// @param unstructured         Mapping of an unstructured mesh: operators of this
+  ///                             space do not use the PETSc inode routines, and the
+  ///                             stored indices are checked (see buildPermutation).
   PetscCellMapping(const Field3D& cell_number, const Field3D& forward_cell_number,
                    const Field3D& backward_cell_number, int total_cells,
-                   bool no_inodes = false);
+                   bool unstructured = false);
 
   /// @brief Build the region of evolving interior cells from a cell-number field.
   ///
@@ -339,16 +342,12 @@ private:
   /// The grid variable wall_node if the mesh of @p cell_number is
   /// unstructured, otherwise none.
   static std::optional<Field3D> readWallNode(const Field3D& cell_number);
-  const Field3D* wallNodePtr() const {
-    return wall_node.has_value() ? &wall_node.value() : nullptr;
-  }
 
   Field3D cell_number; ///< Stored cell numbers for interior/X-boundary cells.
   Field3D
       forward_cell_number; ///< Stored cell numbers for forward boundary virtual cells.
   Field3D
       backward_cell_number; ///< Stored cell numbers for backward boundary virtual cells.
-  std::optional<Field3D> wall_node; ///< wall_node of the grid (unstructured meshes).
   Region<Ind3D> evolving_region;    ///< Interior evolving cells.
   Region<Ind3D> xin_region;         ///< Inner radial X-boundary cells.
   Region<Ind3D> xout_region;        ///< Outer radial X-boundary cells.
@@ -372,10 +371,11 @@ public:
   /// @param total_legs        Global number of leg rows in this space.
   /// @param local_leg_indices Stored leg indices owned by this MPI rank. Duplicates
   ///                          are removed internally before building the permutation.
-  /// @param no_inodes         Operators of this space do not use the PETSc inode
-  ///                          routines (unstructured meshes).
+  /// @param unstructured      Mapping of an unstructured mesh: operators of this
+  ///                          space do not use the PETSc inode routines, and the
+  ///                          stored indices are checked (see buildPermutation).
   PetscLegMapping(int total_legs, std::vector<int> local_leg_indices,
-                  bool no_inodes = false);
+                  bool unstructured = false);
 };
 
 /// @brief Shared-pointer alias for a const PetscLegMapping.
@@ -618,7 +618,7 @@ struct CSRSpec {
 LocalCSR readLocalCSR(Mesh* mesh, const CSRSpec& spec,
                       const std::vector<int>& local_rows);
 
-/// @brief Read a whole 1D array of the grid into a std::vector (T is int or BoutReal).
+/// @brief Read a whole 1D array of the grid into a std::vector (T is int).
 ///
 /// Not into an Array, whose memory is not returned to the system when it is freed.
 ///
@@ -1105,7 +1105,9 @@ public:
   /// @param f Field whose yup() slice should be (re)computed. Must have
   ///          parallel slices allocated.
   /// @returns A Field3D containing the forward-interpolated values, indexed
-  ///          the same way as f.yup() (i.e. at i.yp()).
+  ///          the same way as f.yup() (i.e. at i.yp()). Points without an
+  ///          interior forward leg are NaN on structured meshes and 0 on
+  ///          unstructured meshes.
   Field3D computeYup(const Field3D& f) const;
 
   /// @brief Compute the backward parallel slice using the SOM weights.
@@ -1113,7 +1115,9 @@ public:
   /// @param f Field whose ydown() slice should be (re)computed. Must have
   ///          parallel slices allocated.
   /// @returns A Field3D containing the backward-interpolated values, indexed
-  ///          the same way as f.ydown() (i.e. at i.ym()).
+  ///          the same way as f.ydown() (i.e. at i.ym()). Points without an
+  ///          interior backward leg are NaN on structured meshes and 0 on
+  ///          unstructured meshes.
   Field3D computeYdown(const Field3D& f) const;
 
   /// @brief Collection of parallel differential operators assembled for the
@@ -1186,8 +1190,10 @@ public:
     ///        ending at a boundary virtual cell) is set to zero, as in the
     ///        original method with bndry_flux = false (e.g. when a sheath
     ///        boundary condition removes the boundary heat flux separately).
-    ///        If true, the full flux through the boundary faces is included
-    ///        (boundary legs are weighted 2 in their half-operator).
+    ///        If true, the flux through the boundary faces is included: on
+    ///        unstructured meshes the full flux (boundary legs are weighted 2
+    ///        in their half-operator), on structured meshes with weight 1 on
+    ///        the boundary legs, as on the interior legs.
     /// @returns Field3D containing Div_par(K * Grad_par(f)) at interior cells.
     Field3D Div_par_K_Grad_par(const Field3D& K, const Field3D& f,
                                bool bndry_flux = true) const;
@@ -1215,9 +1221,6 @@ public:
       /// 1 / dl of this mesh on the legs
       PetscForwardLegVector inv_dl_plus;
       PetscBackwardLegVector inv_dl_minus;
-      /// Parallel length dy * sqrt(g_22) of the mesh (with boundary values),
-      /// used where the grid file has no dy or g_22
-      Field3D dl;
     };
     /// Set while the K2 matrices of the grid are not yet read; null if the
     /// grid has none or they have been read
@@ -1248,12 +1251,6 @@ public:
     /// @throws BoutException if the grid has no K2 matrices.
     Field3D Div_par_K_Grad_par_k2(const Field3D& K, const Field3D& f,
                                   bool bndry_flux = true) const;
-
-    /// @brief Div_par(Grad_par(f)) with the K2 divergence, boundary fluxes
-    /// included (the analogue of Div_par_Grad_par).
-    ///
-    /// @throws BoutException if the grid has no K2 matrices.
-    Field3D Div_par_Grad_par_k2(const Field3D& f) const;
   };
 
   /// @brief Assemble and return the full set of parallel SOM operators.
@@ -1299,11 +1296,6 @@ private:
   /// to this mesh: dl_file / dl_mesh per leg.
   void loadK2(const Parallel& par, const Parallel::K2Source& source) const;
 
-  /// Read one K2 CSR matrix (k2_<direction>_rows/columns/weights)
-  template <typename Operator>
-  Operator readK2Operator(const std::string& direction,
-                          const PetscLegMappingPtr& leg_mapping) const;
-
   mutable std::optional<PetscForwardOperator> cache_forward;
   mutable std::optional<PetscBackwardOperator> cache_backward;
   /// @brief Read a Field3D from the mesh, throwing if the field is absent.
@@ -1313,6 +1305,21 @@ private:
   /// @returns The requested Field3D.
   /// @throws BoutException if the field is not found.
   static Field3D meshGetField3D(Mesh* mesh, const std::string& name);
+
+  /// @brief Read a 1D array from the mesh, throwing if absent.
+  ///
+  /// @tparam T   Element type (e.g. int or BoutReal).
+  /// @param name Array name as stored in the mesh file.
+  /// @returns The requested Array<T>.
+  /// @throws BoutException if the array is not found.
+  template <typename T>
+  Array<T> meshGetArray(const std::string& name) const {
+    Array<T> result;
+    if (mesh->get(result, name) != 0) {
+      throw BoutException("PetscOperators requires array '{}'", name);
+    }
+    return result;
+  }
 
   /// @brief Read a scalar integer from the mesh, throwing if absent.
   ///

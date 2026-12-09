@@ -387,3 +387,9 @@ TEST_F(MeshTest, IsNotUnstructuredWithoutFlag) {
   localmesh.setGridDataSource(new FakeGridDataSource());
   EXPECT_FALSE(localmesh.isUnstructured());
 }
+
+TEST_F(MeshTest, IsNotUnstructuredWithOperatorDataOnly) {
+  // Only the flag marks an unstructured grid
+  localmesh.setGridDataSource(new FakeGridDataSource({{"dagp_us_div_weights", 1.0}}));
+  EXPECT_FALSE(localmesh.isUnstructured());
+}
