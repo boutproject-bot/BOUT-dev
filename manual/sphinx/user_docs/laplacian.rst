@@ -43,7 +43,8 @@ implementations are listed in table :numref:`tab-laplacetypes`.
    +------------------------+--------------------------------------------------------------+------------------------------------------+
    | shiftedmap             | Serial/parallel. For lists of cells with a coefficient for   | PETSc (section :ref:`sec-PETSc-install`) |
    |                        | each face (``shiftedmap`` parallel transform): one sparse    |                                          |
-   |                        | solve for each Fourier mode in z, on one processor.          |                                          |
+   |                        | solve for each Fourier mode in z, modes shared out among     |                                          |
+   |                        | the processors.                                              |                                          |
    +------------------------+--------------------------------------------------------------+------------------------------------------+
    | `naulin                | Serial/parallel. Iterative treatment of non-Boussinesq terms |                                          |
    | <sec-naulin_>`__       |                                                              |                                          |

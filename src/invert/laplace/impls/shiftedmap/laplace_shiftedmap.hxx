@@ -77,9 +77,9 @@ const RegisterLaplace<LaplaceShiftedMap> registerlaplaceshiftedmap(LAPLACE_SHIFT
 /// - for the modes that vary in z, the direction across the field within
 ///   the flux surface is the z direction: - k_z^2 g33 x.
 ///
-/// The data of all processors are gathered to one, which factorises one
-/// sparse matrix for each mode when the coefficients change and solves with
-/// the factors.
+/// Every processor gets the data of all, and the modes are shared out among
+/// the processors: each factorises one sparse matrix for each of its modes
+/// when the coefficients change and solves with the factors.
 ///
 /// Radial boundary cells (`xmap_boundary`): by default the solution is zero
 /// on the boundary face. With INVERT_SET the boundary cell keeps its value
@@ -131,13 +131,13 @@ public:
 
 private:
   /// Values of the cells of all processors, in the order of the global cell
-  /// number (global x * global ny + global y); only on the root processor
+  /// number (global x * global ny + global y), on every processor
   std::vector<BoutReal> gather(const Field2D& f) const;
   /// The same for every z: [cell * nz + z]
   std::vector<BoutReal> gather(const Field3D& f) const;
-  /// Hands values [cell * nz + z] on the root processor back to all
-  Field3D scatter(const std::vector<BoutReal>& values, const Field3D& like) const;
-  /// Factorises the matrix of each mode (root processor)
+  /// Does this processor solve this mode?
+  bool mine(int mode) const { return (mode % nproc) == rank; }
+  /// Factorises the matrix of each mode of this processor
   void factorise();
   /// Is there no gradient across the boundary face of a cell of this kind?
   bool noGradient(int kind, int mode) const;
@@ -148,7 +148,8 @@ private:
   bool changed{true};
 
   PetscLib lib;
-  bool root;
+  int rank{0};
+  int nproc{1};
   int ncells{0}; ///< Cells of all processors, with boundary cells and padding
   int nz{0};
   int nmodes{0};
@@ -156,6 +157,7 @@ private:
   std::vector<int> counts;        ///< Cells of each processor
   std::vector<int> displacements; ///< and where they start in the gathered buffers
   std::vector<int> cell_of;       ///< Global cell number of each gathered cell
+  std::vector<int> own_cells;     ///< Global cell number of this processor's cells
 
   /// Sides of a cell: inner, outer, forward, backward
   std::array<std::vector<int>, 4> neighbour;   ///< global cell number, -1 if none
