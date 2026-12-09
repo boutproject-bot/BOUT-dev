@@ -169,7 +169,8 @@ const ShiftedMetricMap* cellList(Mesh* mesh) {
 /// The cells coupled on a mesh whose cells are stored as a list
 /// (ShiftedMetricMap), numbered as the solver numbers them: each cell with
 /// its neighbours along the magnetic field and across the flux surfaces,
-/// over \p hops steps. \p index is the solver's local number of the first
+/// over \p hops steps, and with the cells of the stencils of the corrections
+/// for skewed faces. \p index is the solver's local number of the first
 /// variable of each cell, or negative where the solver has no unknown.
 Mat cellListCoupling(Mesh* mesh, const ShiftedMetricMap& map, const Field3D& index,
                      int n3d, PetscInt nlocal, int hops, MPI_Comm comm) {
@@ -200,31 +201,12 @@ Mat cellListCoupling(Mesh* mesh, const ShiftedMetricMap& map, const Field3D& ind
     neighbours.push_back(inner);
     neighbours.push_back(outer);
   }
-  // and with the cells of the stencils of the corrections for skewed faces
-  // (xmap_<side>_skew_<k>_x, _y), which can be many steps away along the
-  // maps, as around an X-point. With nz = 1 the 3D index is the 2D index
-  const auto stencils = FV::FaceEnds(mesh, "", false).stencilValues(cell);
-
-  // At most one entry for each neighbour and each cell of the stencils
-  PetscInt nglobal = 0;
-  MPI_Allreduce(&ncells, &nglobal, 1, MPIU_INT, MPI_SUM, comm);
-  std::vector<PetscInt> d_nnz(ncells);
-  std::vector<PetscInt> o_nnz(ncells);
-  BOUT_FOR_SERIAL(i, mesh->getRegion3D("RGN_NOBNDRY")) {
-    if (cell[i] >= 0) {
-      const auto row = static_cast<PetscInt>(std::lround(cell[i])) - cell_start;
-      const auto most =
-          static_cast<PetscInt>(1 + neighbours.size() + stencils[i.ind].size());
-      d_nnz[row] = std::min(most, ncells);
-      o_nnz[row] = std::min(most, nglobal - ncells);
-    }
-  }
 
   const bout::petsc::UniqueMat step{new Mat{nullptr}};
   BOUT_DO_PETSC(MatCreate(comm, step.get()));
   BOUT_DO_PETSC(MatSetSizes(*step, ncells, ncells, PETSC_DETERMINE, PETSC_DETERMINE));
   BOUT_DO_PETSC(MatSetType(*step, MATMPIAIJ));
-  BOUT_DO_PETSC(MatMPIAIJSetPreallocation(*step, 0, d_nnz.data(), 0, o_nnz.data()));
+  BOUT_DO_PETSC(MatMPIAIJSetPreallocation(*step, 5, nullptr, 4, nullptr));
   BOUT_FOR_SERIAL(i, mesh->getRegion3D("RGN_NOBNDRY")) {
     if (cell[i] < 0) {
       continue;
@@ -233,12 +215,6 @@ Mat cellListCoupling(Mesh* mesh, const ShiftedMetricMap& map, const Field3D& ind
     BOUT_DO_PETSC(MatSetValue(*step, row, row, 1.0, INSERT_VALUES));
     for (const auto& neighbour : neighbours) {
       const auto column = static_cast<PetscInt>(std::lround(neighbour[i]));
-      if (column >= 0 and column != row) {
-        BOUT_DO_PETSC(MatSetValue(*step, row, column, 1.0, INSERT_VALUES));
-      }
-    }
-    for (const auto other : stencils[i.ind]) {
-      const auto column = static_cast<PetscInt>(std::lround(other));
       if (column >= 0 and column != row) {
         BOUT_DO_PETSC(MatSetValue(*step, row, column, 1.0, INSERT_VALUES));
       }
@@ -255,6 +231,52 @@ Mat cellListCoupling(Mesh* mesh, const ShiftedMetricMap& map, const Field3D& ind
     BOUT_DO_PETSC(MatDestroy(&coupling));
     coupling = next;
   }
+
+  // The cells of the stencils of the corrections for skewed faces
+  // (xmap_<side>_skew_<k>_x, _y) can be many steps away along the maps, as
+  // around an X-point. They are coupled both ways, as the colouring needs a
+  // structurally symmetric pattern. With nz = 1 the 3D index is the 2D index
+  const FV::FaceEnds face_ends(mesh, "", false);
+  if (face_ends.empty()) {
+    return coupling;
+  }
+  const auto stencils = face_ends.stencilValues(cell);
+  PetscInt nglobal = 0;
+  MPI_Allreduce(&ncells, &nglobal, 1, MPIU_INT, MPI_SUM, comm);
+  std::vector<PetscInt> d_nnz(ncells, 0);
+  std::vector<PetscInt> o_nnz(ncells, 0);
+  BOUT_FOR_SERIAL(i, mesh->getRegion3D("RGN_NOBNDRY")) {
+    if (cell[i] >= 0) {
+      const auto row = static_cast<PetscInt>(std::lround(cell[i])) - cell_start;
+      const auto most = static_cast<PetscInt>(stencils[i.ind].size());
+      d_nnz[row] = std::min(most, ncells);
+      o_nnz[row] = std::min(most, nglobal - ncells);
+    }
+  }
+  const bout::petsc::UniqueMat ends{new Mat{nullptr}};
+  BOUT_DO_PETSC(MatCreate(comm, ends.get()));
+  BOUT_DO_PETSC(MatSetSizes(*ends, ncells, ncells, PETSC_DETERMINE, PETSC_DETERMINE));
+  BOUT_DO_PETSC(MatSetType(*ends, MATMPIAIJ));
+  BOUT_DO_PETSC(MatMPIAIJSetPreallocation(*ends, 0, d_nnz.data(), 0, o_nnz.data()));
+  BOUT_FOR_SERIAL(i, mesh->getRegion3D("RGN_NOBNDRY")) {
+    if (cell[i] < 0) {
+      continue;
+    }
+    const auto row = static_cast<PetscInt>(std::lround(cell[i]));
+    for (const auto other : stencils[i.ind]) {
+      const auto column = static_cast<PetscInt>(std::lround(other));
+      if (column >= 0 and column != row) {
+        BOUT_DO_PETSC(MatSetValue(*ends, row, column, 1.0, INSERT_VALUES));
+      }
+    }
+  }
+  BOUT_DO_PETSC(MatAssemblyBegin(*ends, MAT_FINAL_ASSEMBLY));
+  BOUT_DO_PETSC(MatAssemblyEnd(*ends, MAT_FINAL_ASSEMBLY));
+  Mat transpose = nullptr;
+  BOUT_DO_PETSC(MatTranspose(*ends, MAT_INITIAL_MATRIX, &transpose));
+  BOUT_DO_PETSC(MatAXPY(coupling, 1.0, *ends, DIFFERENT_NONZERO_PATTERN));
+  BOUT_DO_PETSC(MatAXPY(coupling, 1.0, transpose, DIFFERENT_NONZERO_PATTERN));
+  BOUT_DO_PETSC(MatDestroy(&transpose));
   return coupling;
 }
 

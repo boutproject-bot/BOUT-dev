@@ -19,7 +19,9 @@
 # skewed faces (the grid of test_shiftedmap_faces), the perpendicular
 # diffusion also reaches the cells around the ends of each face, which can be
 # many steps away along the maps (as around an X-point). The pattern couples
-# each cell to them too: 2 steps give the Jacobian of 8 steps.
+# each cell to them too: 2 steps give the Jacobian of 8 steps. The pattern
+# must stay structurally symmetric, as the colouring needs (a cell need not
+# be in the stencils of the cells of its own stencils).
 
 import inspect
 import shutil
@@ -79,7 +81,12 @@ def jacobian(hops, nproc=1, options="", label=""):
     assert status == 0, out
     # The first Jacobian, at the initial state
     first = min(path.glob("jacobian_*.dat"))
-    (nrows, _), (indptr, _, _) = load_petsc_matrix(first, "sparse")
+    (nrows, _), (indptr, indices, _) = load_petsc_matrix(first, "sparse")
+    # The colouring needs a structurally symmetric pattern
+    pattern = np.zeros((nrows, nrows), dtype=bool)
+    for row in range(nrows):
+        pattern[row, indices[indptr[row] : indptr[row + 1]]] = True
+    assert np.array_equal(pattern, pattern.T), "the pattern is not symmetric"
     print(
         f"{hops} steps, {nproc} processor(s): "
         f"{indptr[-1] / nrows:.0f} pattern entries per row"
