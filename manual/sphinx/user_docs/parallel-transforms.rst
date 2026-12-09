@@ -279,9 +279,32 @@ approximation of field-aligned turbulence codes: a step across the field
 within the flux surface is a step in z. The neighbours along the field are
 taken from the parallel slices.
 
-These flows through the radial faces are not the whole E x B flow (the flow
-within the flux surface through the faces along the field is missing), and
-their divergence is not that of the E x B velocity. If the grid file also
+The potential at one z drives the rest of the flow, which is all of it for
+a potential that does not vary in z. Each face has two edges in the
+toroidal direction, one at each end, and the flow through the face is
+R Bt / B^2 times the difference of the potential between them
+(``xmap_inner_exb_poloidal`` and so on, with a sign that goes around the
+cell). For a face towards the inner or outer neighbour that is the
+difference along the field; for a face towards the neighbours along the
+field it is the difference across the flux surfaces, which gives the flow
+within the flux surface from the radial electric field. The operator takes
+these differences between the potential on two opposite faces of a cell,
+averaged over the two cells at the face, when called with ``poloidal``.
+The potential on a face is ``cell + face * (neighbour - cell)`` with
+``xmap_inner_face`` and so on from the grid file: where the face is between
+the two cell centres, one half if the grid does not say.
+
+Called with a slope limiter (any of the limiters of ``fv_ops.hxx``), the
+operator takes the advected field on each face from the cell the flow
+leaves and its two neighbours in that direction instead of the value of
+the cell: second order where the field is smooth. The same positions of
+the faces enter, so that the slope is right next to a neighbour of another
+size. A cell where the field line ends, or without a radial neighbour,
+uses its own value in place of the missing neighbour's; parallel boundary
+values in the slices are not read.
+
+The divergence of these flows is not that of the E x B velocity. If the
+grid file also
 has the flux of curl(b / B) out of each cell through its faces
 (``xmap_inner_curl`` and so on) and the coefficient ``curl_z`` of the
 derivative in z, the operator removes the divergence of the flows and adds

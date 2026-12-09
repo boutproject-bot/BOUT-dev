@@ -17,6 +17,7 @@
 #include "bout/field2d.hxx"
 #include "bout/field3d.hxx"
 #include "bout/fv_ops.hxx"
+#include "bout/fv_ops_impl.hxx"
 #include "bout/globals.hxx"
 #include "bout/invert_laplace.hxx"
 #include "bout/mesh.hxx"
@@ -192,6 +193,13 @@ int main(int argc, char** argv) {
       // In other units: lengths in units of 2, fields in units of 4
       const FV::ExBAdvectionShiftedMap scaled{mesh, 2.0, 4.0};
       dump["exb_scaled"] = scaled(n, phi, true);
+      if (mesh->sourceHasVar("xmap_inner_exb_poloidal")) {
+        // With the flow from the potential at one z, and with n on the
+        // faces from a slope limiter
+        dump["exb_poloidal"] = exb(n, phi, true, true);
+        dump["exb_second"] =
+            exb(n, phi, false, true, [](FV::Stencil1D& cell) { FV::MC{}(cell); });
+      }
     }
 
     bout::writeDefaultOutputFile(dump);

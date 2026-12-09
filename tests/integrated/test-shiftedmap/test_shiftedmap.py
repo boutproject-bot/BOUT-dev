@@ -866,6 +866,12 @@ def write_faces(name, exb=False, curl=False):
         v["us_face_Bp"] = 0.2 + 0.3 * rng.random(len(faces))
         angle = 2 * np.pi * rng.random(nall)
         v["us_bR"], v["us_bZ"] = 0.1 * np.cos(angle), 0.1 * np.sin(angle)
+        # The middle of each face, somewhere between its two cells
+        t = 0.3 + 0.4 * rng.random(len(faces))
+        for axis in "RZ":
+            here = v[f"us_{axis}"][v["us_face_L"]]
+            there = v[f"us_{axis}"][v["us_face_R"]]
+            v[f"us_face_{axis}mid"] = here + t * (there - here)
     if curl:
         # Flux of curl(b / B) through each face from L to R; none through a wall
         v["us_face_curl"] = np.where(
@@ -1118,11 +1124,24 @@ def test_shiftedmap_laplace():
     assert not failures, failures
 
 
-def exb_advection(flat, ncolumns, n, phi, boundary_flux):
+def mc_half_slope(c, m, p):
+    """Half the limited slope of BOUT++'s FV::MC"""
+    a, b, d = 2.0 * (p - c), 0.5 * (p - m), 2.0 * (c - m)
+    same = (a * b > 0) & (a * d > 0)
+    size = np.minimum(np.abs(a), np.minimum(np.abs(b), np.abs(d)))
+    return 0.5 * np.where(same, np.sign(a) * size, 0.0)
+
+
+def exb_advection(
+    flat, ncolumns, n, phi, boundary_flux, poloidal=False, second_order=False
+):
     """Div(n b x Grad(phi) / B) on the list for fields [cell, z] that hold
     the values of the boundary cells too: for each face its coefficient
-    times the difference in z of the potential on the face, with n from the
-    cell the flow leaves. Written with numpy's transforms."""
+    times the difference in z of the potential on the face and, with
+    ``poloidal``, the coefficient of the potential at one z times its
+    difference between the ends of the face. n comes from the cell the flow
+    leaves: its value there, or with ``second_order`` its value on the face
+    from the slope of FV::MC. Written with numpy's transforms."""
     k = np.arange(NZ // 2 + 1)  # the z length is 2 pi
     boundary = flat["xmap_boundary"]
 
@@ -1132,35 +1151,75 @@ def exb_advection(flat, ncolumns, n, phi, boundary_flux):
     def below(f):
         return np.roll(f, 1, axis=1)
 
+    names = ("inner", "outer", "forward", "backward")
+    sides = stored_neighbours(flat, ncolumns)
+
+    def beside(f, side):
+        """f of the neighbour on a side, along the field at the angle the
+        field line reaches; of the cell itself where it has no neighbour"""
+        nb, has, _, _, angle = sides[side]
+        phase = np.exp(1j * k * angle[:, None])
+        there = np.fft.irfft(np.fft.rfft(f[nb], axis=1) * phase, NZ, axis=1)
+        return np.where(has[:, None], there, f)
+
+    phi_s = [beside(phi, s) for s in range(4)]
+    n_s = [beside(n, s) for s in range(4)]
+    zero = np.zeros(n.shape)
+    # Half the limited slope of n towards the outer and forward neighbour and in z
+    half = [zero, zero, zero]
+    if second_order:
+        # The neighbours as if at twice the distance of the face on their side
+        at = [
+            n + 2.0 * flat[f"xmap_{name}_face"][:, None] * (n_s[side] - n)
+            for side, name in enumerate(names)
+        ]
+        half = [
+            mc_half_slope(n, at[0], at[1]),
+            mc_half_slope(n, at[3], at[2]),
+            mc_half_slope(n, below(n), above(n)),
+        ]
+    direction = (0, 0, 1, 1)
+    towards = (-1.0, 1.0, 1.0, -1.0)
+    # Difference of the potential between the ends of a face
+    ends = [zero, zero]
+    if poloidal:
+        on_face = [
+            phi + flat[f"xmap_{name}_face"][:, None] * (phi_s[side] - phi)
+            for side, name in enumerate(names)
+        ]
+        ends = [on_face[2] - on_face[3], on_face[1] - on_face[0]]
+
     own_up, own_down = 0.5 * (phi + above(phi)), 0.5 * (phi + below(phi))
     out = np.zeros(n.shape)
     up, down = np.zeros(n.shape), np.zeros(n.shape)
     volume_out, curvature = np.zeros(n.shape), np.zeros(n.shape)
     dz = 2 * np.pi / NZ
-    names = ("inner", "outer", "forward", "backward")
-    for name, (nb, has, _, _, angle) in zip(names, stored_neighbours(flat, ncolumns)):
-        coef = np.where(has, flat[f"xmap_{name}_exb"], 0.0)
-        if not boundary_flux:
-            coef = np.where(boundary[nb] != 0, 0.0, coef)
-        # The neighbour along the field at the toroidal angle the field reaches
-        phase = np.exp(1j * k * angle[:, None])
-        phi_s = np.fft.irfft(np.fft.rfft(phi[nb], axis=1) * phase, NZ, axis=1)
-        n_s = np.fft.irfft(np.fft.rfft(n[nb], axis=1) * phase, NZ, axis=1)
-        face_up = 0.25 * (phi + above(phi) + phi_s + above(phi_s))
-        face_down = 0.25 * (phi + below(phi) + phi_s + below(phi_s))
-        flow = coef[:, None] * (face_up - face_down)
-        out += flow * np.where(flow > 0, n, n_s)
+    for side, name in enumerate(names):
+        nb, has = sides[side][:2]
+        open_face = has if boundary_flux else has & (boundary[nb] == 0)
+        coef = np.where(open_face, flat[f"xmap_{name}_exb"], 0.0)[:, None]
+        face_up = 0.25 * (phi + above(phi) + phi_s[side] + above(phi_s[side]))
+        face_down = 0.25 * (phi + below(phi) + phi_s[side] + below(phi_s[side]))
+        flow = coef * (face_up - face_down)
+        if poloidal:
+            between = ends[0] if side < 2 else ends[1]
+            other = beside(between, side)
+            # A radial boundary cell has no neighbours along the field
+            other = np.where((has & (boundary[nb] != 0))[:, None], between, other)
+            g = np.where(open_face, flat[f"xmap_{name}_exb_poloidal"], 0.0)[:, None]
+            flow = flow + dz * g * 0.5 * (between + other)
+        mine = n + towards[side] * half[direction[side]]
+        theirs = n_s[side] - towards[side] * beside(half[direction[side]], side)
+        out += flow * np.where(flow > 0, mine, theirs)
         volume_out += flow
-        up -= coef[:, None] * (face_up - own_up)
-        down -= coef[:, None] * (face_down - own_down)
+        up -= coef * (face_up - own_up)
+        down -= coef * (face_down - own_down)
         if "curl_z" in flat:
-            # Flux of curl(b / B) through the face times the potential on it
             flux = np.where(has, flat[f"xmap_{name}_curl"], 0.0)
-            curvature += dz * flux[:, None] * 0.5 * (phi + phi_s)
-    out += up * np.where(up > 0, n, above(n)) - down * np.where(down > 0, below(n), n)
+            curvature += dz * flux[:, None] * 0.5 * (phi + phi_s[side])
+    out += up * np.where(up > 0, n + half[2], above(n - half[2]))
+    out -= down * np.where(down > 0, below(n + half[2]), n - half[2])
     if "curl_z" in flat:
-        # The flows have no compression of their own: it is that of
-        # curl(b / B) . Grad(phi), with curl_z through the z faces
         curvature += flat["curl_z"][:, None] * (own_up - own_down)
         out += n * (curvature - (volume_out + up - down))
     return out / (flat["J"] * dz)[:, None]
@@ -1219,6 +1278,11 @@ def test_shiftedmap_exb(curvature):
         "exb_closed": exb_advection(flat, ncolumns, n, phi, False),
     }
     expected["exb_scaled"] = 2.0 * expected["exb"]
+    if "xmap_inner_exb_poloidal" in flat:
+        expected["exb_poloidal"] = exb_advection(flat, ncolumns, n, phi, True, True)
+        expected["exb_second"] = exb_advection(
+            flat, ncolumns, n, phi, False, True, True
+        )
     size = np.max(np.abs(expected["exb"][domain]))
     # The flow through the core faces matters, unless the flows carry no
     # compression: then a boundary cell with the values of the cell it
@@ -1245,6 +1309,37 @@ def test_shiftedmap_exb(curvature):
     else:
         assert np.max(np.abs(still)) < 1e-12 * size
         assert np.max(np.abs(np.mean(turning, axis=1))) < 1e-12 * size
+
+    if "exb_poloidal" in expected:
+        # The flow from the potential at one z matters, and so do the slopes
+        # and where the faces are between the cells
+        closed = exb_advection(flat, ncolumns, n, phi, False, True)
+        for other in (
+            expected["exb_closed"],
+            expected["exb_second"],
+        ):
+            assert np.max(np.abs(other - closed)[domain]) > 1e-2 * size
+        middle = flat | {
+            f"xmap_{name}_face": 0.5 + 0.0 * flat["J"]
+            for name in ("inner", "outer", "forward", "backward")
+        }
+        for second_order in (False, True):
+            there = exb_advection(flat, ncolumns, n, phi, False, True, second_order)
+            other = exb_advection(middle, ncolumns, n, phi, False, True, second_order)
+            assert np.max(np.abs(other - there)[domain]) > 1e-3 * size
+        # A potential without variation in z now moves a field without
+        # variation in z
+        assert (
+            np.max(
+                np.abs(
+                    exb_advection(
+                        flat, ncolumns, n[:, :1] * ones, phi[:, :1] * ones, True, True
+                    )
+                    - still
+                )[domain]
+            )
+            > 1e-3 * size
+        )
 
     failures = []
     for nproc in (1, 2):

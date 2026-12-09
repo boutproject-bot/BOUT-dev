@@ -14,6 +14,7 @@
 #include "bout/region.hxx"
 #include "bout/vector2d.hxx"
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <vector>
@@ -93,6 +94,7 @@ Field3D D4DY4_Index(const Field3D& f, bool bndry_flux = true);
 // Forward declarations of flux limiters
 // If you want to use your own flux limiter, you need to
 // #include <bout/fv_ops_impl.hxx> to instantiate the templates.
+struct Stencil1D;
 struct Upwind;
 struct Fromm;
 struct MinMod;
@@ -402,15 +404,26 @@ inline std::shared_ptr<Div_a_Grad_perp_FCI> Div_a_Grad_perp_FCI::create(Mesh* me
 /// taken at the toroidal angle the field line reaches (the parallel slices).
 /// The flow through the two z faces of a cell follows from the same face
 /// values, relative to the cell's own, so that a constant f gives no flow.
-/// n is taken from the cell the flow leaves (first order).
+/// n is taken from the cell the flow leaves: its value there (first order),
+/// or with a slope limiter its value on the face, from the cell and its two
+/// neighbours in that direction. Where the grid has `xmap_inner_face` and so
+/// on (where each face is between the two cell centres) the slopes allow for
+/// neighbours of another size.
 ///
 /// The flows through a face shared by two cells are equal and opposite for
 /// radial neighbours. No flow passes a wall or a target.
 ///
-/// These flows alone are not the whole E x B flow: the flow within the flux
-/// surface through the faces along the field is missing, and with it the
-/// divergence of the flows is not that of the E x B velocity (it has one sign
-/// around a flux surface). If the grid file also has the flux of curl(b / B)
+/// The potential at one z drives the rest of the E x B flow (`poloidal`),
+/// all of it for a potential without variation in z: through the faces
+/// towards the inner and outer neighbour from its difference along the
+/// field, through the faces towards the neighbours along the field from its
+/// difference across the flux surfaces. The grid gives the coefficients
+/// (`xmap_inner_exb_poloidal` and so on); the differences are those between
+/// the potential on two opposite faces of a cell, averaged over the two
+/// cells at the face.
+///
+/// The divergence of these flows is not that of the E x B velocity. If the
+/// grid file also has the flux of curl(b / B)
 /// out of each cell through its faces (`xmap_inner_curl` and so on) and the
 /// coefficient `curl_z` of the derivative in z, the operator takes the
 /// divergence of the flows out and returns
@@ -438,10 +451,30 @@ public:
   /// @param[in] f              The potential
   /// @param[in] boundary_flux  Is there flow through radial boundary faces?
   ///                           It carries the value of n in the boundary cell
-  Field3D operator()(const Field3D& n, const Field3D& f, bool boundary_flux) const;
+  /// @param[in] poloidal       With the flow from the potential at one z, if
+  ///                           the grid has its coefficients
+  /// @param[in] limiter        Sets n on the two faces of a cell (L, R) from
+  ///                           the cell and its neighbours (c, m, p), as the
+  ///                           limiters of this file do. Empty: first order
+  Field3D operator()(const Field3D& n, const Field3D& f, bool boundary_flux,
+                     bool poloidal = false,
+                     const std::function<void(Stencil1D&)>& limiter = nullptr) const;
 
 private:
   Mesh* mesh;
+  /// Coefficients of the flow from the potential at one z
+  /// (`xmap_inner_exb_poloidal`, ...), if the grid has them
+  bool has_poloidal{false};
+  std::vector<Field3D> poloidal_coefs;
+  /// Where each face is between the two cell centres (`xmap_inner_face`,
+  /// ...): one half if the grid does not say
+  std::vector<Field3D> faces;
+  /// Is the inner, the outer neighbour a radial boundary cell?
+  std::vector<Field3D> at_boundary;
+  /// Does the field line end in the cell, forwards and backwards? Then the
+  /// cell's own values stand for the neighbour's, whatever a parallel
+  /// boundary condition has put into the parallel slices
+  std::vector<Field3D> ended;
   /// Fluxes of curl(b / B) out through the same faces and the coefficient of
   /// the derivative in z (`xmap_inner_curl`, ..., `curl_z`), if the grid
   /// has them. Then the flows through the faces carry no compression of
@@ -451,8 +484,6 @@ private:
   Field3D curl_z;
   /// Coefficient towards the inner, outer, forward and backward neighbour
   std::vector<Field3D> coefs;
-  /// The same without the faces to radial boundary cells
-  std::vector<Field3D> coefs_closed;
 };
 
 } // namespace FV
