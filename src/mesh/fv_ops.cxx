@@ -1061,7 +1061,7 @@ FaceEnds::FaceEnds(Mesh* mesh, const std::string& weights, bool along_field,
   for (std::size_t side = 0; side < sides.size(); ++side) {
     for (int k = 0;; ++k) {
       const std::string prefix = fmt::format("xmap_{}_skew_{}_", sides[side], k);
-      if (not mesh->sourceHasVar(prefix + weights)) {
+      if (not mesh->sourceHasVar(prefix + (weights.empty() ? "x" : weights))) {
         break;
       }
       if (not gather) {
@@ -1076,7 +1076,11 @@ FaceEnds::FaceEnds(Mesh* mesh, const std::string& weights, bool along_field,
       Field2D angle{0.0, mesh};
       mesh->get(x, prefix + "x", -1.0, false);
       mesh->get(y, prefix + "y", 0.0, false);
-      mesh->get(w, prefix + weights, 0.0, false);
+      if (weights.empty()) {
+        w = 1.0;
+      } else {
+        mesh->get(w, prefix + weights, 0.0, false);
+      }
       if (along_field) {
         mesh->get(angle, prefix + "dzeta", 0.0, false);
       }
@@ -1099,6 +1103,22 @@ FaceEnds::FaceEnds(Mesh* mesh, const std::string& weights, bool along_field,
 }
 
 FaceEnds::~FaceEnds() = default;
+
+std::vector<std::vector<BoutReal>> FaceEnds::stencilValues(const Field3D& f) const {
+  std::vector<std::vector<BoutReal>> result(mesh->LocalNx * mesh->LocalNy);
+  if (not gather) {
+    return result;
+  }
+  const auto values = gather->communicate(f);
+  for (const auto& side : entries) {
+    for (std::size_t cell = 0; cell < side.size(); ++cell) {
+      for (const auto& entry : side[cell]) {
+        result[cell].push_back(values[IndG3D(entry.column)]);
+      }
+    }
+  }
+  return result;
+}
 
 std::array<Field3D, 4> FaceEnds::operator()(const Field3D& f) const {
   std::array<Field3D, 4> sums;

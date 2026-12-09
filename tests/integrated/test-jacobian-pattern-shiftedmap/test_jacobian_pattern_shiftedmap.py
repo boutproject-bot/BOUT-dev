@@ -14,6 +14,12 @@
 # The grid is the single null of test-shiftedmap (x guard cells, a metric
 # that varies in x and y) with one z point, recast with radial neighbours:
 # its boundary cells are unknowns of the solver, which holds them constant.
+#
+# On cells given by a list of faces with the stencils of the correction for
+# skewed faces (the grid of test_shiftedmap_faces), the perpendicular
+# diffusion also reaches the cells around the ends of each face, which can be
+# many steps away along the maps (as around an X-point). The pattern couples
+# each cell to them too: 2 steps give the Jacobian of 8 steps.
 
 import inspect
 import shutil
@@ -32,6 +38,7 @@ from shiftedmap_grids import (
     R_NX,
     SN_NY,
     radial_grid,
+    write_faces,
 )
 
 
@@ -56,14 +63,15 @@ def make_grid(shiftedmap):
     )
 
 
-def jacobian(hops, nproc=1):
-    path = Path(f"data_hops{hops}_np{nproc}")
+def jacobian(hops, nproc=1, options="", label=""):
+    path = Path(f"data_{label}hops{hops}_np{nproc}")
     shutil.rmtree(path, ignore_errors=True)
     path.mkdir()
     shutil.copy("data/BOUT.inp", path / "BOUT.inp")
     status, out = launch_safe(
         f"./test_jacobian_pattern_shiftedmap -d {path} NXPE={nproc} "
-        f"solver:stencil:parallel_hops={hops} solver:save_jacobian_index_base=true",
+        f"solver:stencil:parallel_hops={hops} solver:save_jacobian_index_base=true "
+        + options,
         nproc=nproc,
         pipe=True,
     )
@@ -105,5 +113,76 @@ def test_jacobian_pattern_shiftedmap():
     # Split over processors, the right-hand side differs at round-off, which
     # the finite differences magnify; a missing coupling would remove whole
     # entries
+    assert np.array_equal(split != 0, reference != 0)
+    assert two_procs < 1e-8
+
+
+def far_stencil_cells(flat, ncolumns, steps=2):
+    """Number of cells of the skew stencils that are more than `steps` steps
+    away from their cell along the maps (pmap_*, xmap_inner/outer)"""
+    ncells = 2 * ncolumns
+
+    def cell(prefix):
+        x = flat[f"{prefix}_x"].astype(int)
+        return np.where((x >= 0) & (x < ncolumns), 2 * x + flat[f"{prefix}_y"], -1)
+
+    maps = ("pmap_forward", "pmap_backward", "xmap_inner", "xmap_outer")
+    neighbours = [cell(prefix) for prefix in maps]
+    near = np.eye(ncells, dtype=bool)
+    step = near.copy()
+    for nb in neighbours:
+        has = nb >= 0
+        step[np.arange(ncells)[has], nb[has].astype(int)] = True
+    for _ in range(steps):
+        near = (near.astype(int) @ step.astype(int)) > 0
+    far = 0
+    for side in ("inner", "outer", "forward", "backward"):
+        k = 0
+        while f"xmap_{side}_skew_{k}_x" in flat:
+            other = cell(f"xmap_{side}_skew_{k}")
+            has = other >= 0
+            far += np.sum(~near[np.arange(ncells)[has], other[has].astype(int)])
+            k += 1
+    return far
+
+
+def test_jacobian_pattern_shiftedmap_skew():
+    shiftedmap = pytest.importorskip("zoidberg.shiftedmap")
+    if not hasattr(shiftedmap, "recast_faces"):
+        pytest.skip("zoidberg.shiftedmap has no recast_faces")
+    write_faces("faces.nc", skew=True)
+    cells = shiftedmap.recast_faces("faces.nc", "faces_map.nc")["cells"]
+    ncolumns = len(cells) // 2
+    rng = np.random.default_rng(3)
+    with Dataset("faces_map.nc", "a") as d:
+        flat = {
+            var: np.asarray(d[var][...]).reshape(len(cells))
+            for var in d.variables
+            if d[var].ndim == 2
+        }
+        d.createDimension("z", 1)
+        d.createVariable("nz", "i4")[...] = 1
+        for var in ("a_test", "g_test"):
+            d.createVariable(var, "f8", ("x", "y", "z"))[...] = 0.5 + rng.random(
+                (ncolumns, 2, 1)
+            )
+    # Without the stencils the pattern of 2 steps would miss these cells
+    far = far_stencil_cells(flat, ncolumns)
+    print(f"{far} cells of the stencils are more than 2 steps away along the maps")
+    assert far > 0
+    build_and_log("Jacobian pattern on a list of cells")
+
+    # (the faces grid has no SOL boundary for T:bndry_sol)
+    grid = "mesh:file=faces_map.nc input:error_on_unused_options=false"
+    reference = jacobian(8, options=grid, label="skew_")
+    scale = np.max(np.abs(reference))
+    two_steps = np.max(np.abs(jacobian(2, options=grid, label="skew_") - reference))
+    split = jacobian(2, 2, options=grid, label="skew_")
+    two_procs = np.max(np.abs(split - reference)) / scale
+    print(
+        f"skewed faces, largest difference to 8 steps: {two_steps / scale:.1e} "
+        f"(2 steps), {two_procs:.1e} (2 steps on 2 processors)"
+    )
+    assert two_steps / scale < 1e-12
     assert np.array_equal(split != 0, reference != 0)
     assert two_procs < 1e-8

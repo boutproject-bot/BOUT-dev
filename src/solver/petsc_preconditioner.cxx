@@ -200,12 +200,31 @@ Mat cellListCoupling(Mesh* mesh, const ShiftedMetricMap& map, const Field3D& ind
     neighbours.push_back(inner);
     neighbours.push_back(outer);
   }
+  // and with the cells of the stencils of the corrections for skewed faces
+  // (xmap_<side>_skew_<k>_x, _y), which can be many steps away along the
+  // maps, as around an X-point. With nz = 1 the 3D index is the 2D index
+  const auto stencils = FV::FaceEnds(mesh, "", false).stencilValues(cell);
+
+  // At most one entry for each neighbour and each cell of the stencils
+  PetscInt nglobal = 0;
+  MPI_Allreduce(&ncells, &nglobal, 1, MPIU_INT, MPI_SUM, comm);
+  std::vector<PetscInt> d_nnz(ncells);
+  std::vector<PetscInt> o_nnz(ncells);
+  BOUT_FOR_SERIAL(i, mesh->getRegion3D("RGN_NOBNDRY")) {
+    if (cell[i] >= 0) {
+      const auto row = static_cast<PetscInt>(std::lround(cell[i])) - cell_start;
+      const auto most =
+          static_cast<PetscInt>(1 + neighbours.size() + stencils[i.ind].size());
+      d_nnz[row] = std::min(most, ncells);
+      o_nnz[row] = std::min(most, nglobal - ncells);
+    }
+  }
 
   const bout::petsc::UniqueMat step{new Mat{nullptr}};
   BOUT_DO_PETSC(MatCreate(comm, step.get()));
   BOUT_DO_PETSC(MatSetSizes(*step, ncells, ncells, PETSC_DETERMINE, PETSC_DETERMINE));
   BOUT_DO_PETSC(MatSetType(*step, MATMPIAIJ));
-  BOUT_DO_PETSC(MatMPIAIJSetPreallocation(*step, 5, nullptr, 4, nullptr));
+  BOUT_DO_PETSC(MatMPIAIJSetPreallocation(*step, 0, d_nnz.data(), 0, o_nnz.data()));
   BOUT_FOR_SERIAL(i, mesh->getRegion3D("RGN_NOBNDRY")) {
     if (cell[i] < 0) {
       continue;
@@ -214,6 +233,12 @@ Mat cellListCoupling(Mesh* mesh, const ShiftedMetricMap& map, const Field3D& ind
     BOUT_DO_PETSC(MatSetValue(*step, row, row, 1.0, INSERT_VALUES));
     for (const auto& neighbour : neighbours) {
       const auto column = static_cast<PetscInt>(std::lround(neighbour[i]));
+      if (column >= 0 and column != row) {
+        BOUT_DO_PETSC(MatSetValue(*step, row, column, 1.0, INSERT_VALUES));
+      }
+    }
+    for (const auto other : stencils[i.ind]) {
+      const auto column = static_cast<PetscInt>(std::lround(other));
       if (column >= 0 and column != row) {
         BOUT_DO_PETSC(MatSetValue(*step, row, column, 1.0, INSERT_VALUES));
       }

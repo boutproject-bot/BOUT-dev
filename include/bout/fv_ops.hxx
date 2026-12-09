@@ -346,6 +346,8 @@ private:
 /// same z.
 class FaceEnds {
 public:
+  /// @param[in] weights  Name of the weights; empty for every cell of the
+  ///                     stencils with weight 1 (the cells the sums can reach)
   /// @param[in] scale  Factor of the weights
   FaceEnds(Mesh* mesh, const std::string& weights, bool along_field,
            BoutReal scale = 1.0);
@@ -359,6 +361,10 @@ public:
   /// The sums for \p f towards the inner, outer, forward and backward
   /// neighbour; zero where a cell has none
   std::array<Field3D, 4> operator()(const Field3D& f) const;
+  /// The values of \p f (at z = 0) in the cells of the sums of each cell of
+  /// the 2D region, all sides together: with the cells' numbers, the cells
+  /// that the sums couple
+  std::vector<std::vector<BoutReal>> stencilValues(const Field3D& f) const;
 
 private:
   struct Entry {
