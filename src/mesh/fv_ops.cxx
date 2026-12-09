@@ -1,4 +1,5 @@
 #include "bout/fv_ops.hxx"
+#include "parallel/fci_comm.hxx"
 #include "bout/fv_ops_impl.hxx"
 
 #include "bout/assert.hxx"
@@ -11,6 +12,7 @@
 #include "bout/field3d.hxx"
 #include "bout/globals.hxx"
 #include "bout/msg_stack.hxx"
+#include "bout/options.hxx"
 #include "bout/output.hxx"
 #include "bout/paralleltransform.hxx"
 #include "bout/region.hxx"
@@ -857,6 +859,54 @@ Div_a_Grad_perp_FCI_shiftedmap::Div_a_Grad_perp_FCI_shiftedmap(Mesh* mesh,
       }
       face_coefs.emplace_back(Field3D{coef} / rho_s0);
     }
+    // Correction for skewed faces: the difference of the field between the
+    // two ends of each face, a weighted sum over the cells around them
+    // (xmap_<side>_skew_<k>_x, _y, _w, as zoidberg.shiftedmap.recast_faces
+    // writes them)
+    const std::array<std::string, 4> sides{"inner", "outer", "forward", "backward"};
+    for (std::size_t side = 0; side < sides.size(); ++side) {
+      for (int k = 0;; ++k) {
+        const std::string prefix = fmt::format("xmap_{}_skew_{}_", sides[side], k);
+        if (not mesh->sourceHasVar(prefix + "w")) {
+          break;
+        }
+        if (not skew_gather) {
+          skew_gather = std::make_unique<GlobalField3DAccess>(mesh);
+          for (auto& cells : skew) {
+            cells.resize(mesh->LocalNx * mesh->LocalNy);
+          }
+        }
+        Field2D x{mesh};
+        Field2D y{mesh};
+        Field2D w{mesh};
+        mesh->get(x, prefix + "x", -1.0, false);
+        mesh->get(y, prefix + "y", 0.0, false);
+        mesh->get(w, prefix + "w", 0.0, false);
+        BOUT_FOR_SERIAL(i, mesh->getRegion2D("RGN_NOBNDRY")) {
+          const auto gx = static_cast<int>(std::lround(x[i]));
+          if (w[i] == 0.0 or gx < mesh->xstart or gx >= mesh->GlobalNx - mesh->xstart) {
+            continue;
+          }
+          // Global y index with guard cells, as GlobalField3DAccess expects
+          const auto gy = static_cast<int>(std::lround(y[i])) + mesh->ystart;
+          const auto cell = skew_gather->xyzglobal(gx, gy, 0);
+          skew_gather->request(cell);
+          skew[side][i.ind].emplace_back(cell.ind, w[i] / rho_s0);
+        }
+      }
+    }
+    if (skew_gather) {
+      auto& options = Options::root()["mesh"]["paralleltransform"];
+      skew_limit = options["skew_limit"]
+                       .doc("Bound of the correction for skewed faces, relative to "
+                            "the two-point flow. 0 switches the correction off")
+                       .withDefault(1.0);
+      skew_smooth = options["skew_smooth"]
+                        .doc("Allowance of the bound for skewed faces where the "
+                             "two-point flow is small, relative to the harmonic "
+                             "mean of the field")
+                        .withDefault(1.0);
+    }
     return;
   }
   Field3D unused;
@@ -875,6 +925,8 @@ Div_a_Grad_perp_FCI_shiftedmap::Div_a_Grad_perp_FCI_shiftedmap(Mesh* mesh,
     transform.calcParallelSlices(*metric);
   }
 }
+
+Div_a_Grad_perp_FCI_shiftedmap::~Div_a_Grad_perp_FCI_shiftedmap() = default;
 
 Field3D Div_a_Grad_perp_FCI_shiftedmap::operator()(const Field3D& a, const Field3D& f,
                                                    Field3D& flow_xlow, Field3D& flow_zlow,
@@ -962,17 +1014,52 @@ Field3D Div_a_Grad_perp_FCI_shiftedmap::applyFaces(const Field3D& a, const Field
   f_side[2] = map->neighbourAlongField(f, 1);
   f_side[3] = map->neighbourAlongField(f, -1);
 
+  // Correction for skewed faces, from the toroidal average of f and bounded
+  // as in the flat-cell form: C M / sqrt(M^2 + C^2), with M = skew_limit
+  // sqrt(A^2 + (skew_smooth h T)^2), A the two-point term, T the face's
+  // coefficient and h the harmonic mean of |f| in the two cells
+  std::array<std::vector<BoutReal>, 4> correction;
+  if (skew_gather) {
+    const Field3D mean{DC(f)};
+    const auto values = skew_gather->communicate(mean);
+    for (std::size_t side = 0; side < 4; ++side) {
+      correction[side].assign(mesh->LocalNx * mesh->LocalNy, 0.0);
+      const Field3D mean_side{DC(f_side[side])};
+      BOUT_FOR_SERIAL(i, mesh->getRegion2D("RGN_NOBNDRY")) {
+        BoutReal raw = 0.0;
+        for (const auto& [cell, weight] : skew[side][i.ind]) {
+          raw += weight * values[IndG3D(cell)];
+        }
+        if (raw == 0.0) {
+          continue;
+        }
+        const BoutReal own = mean(i.x(), i.y(), 0);
+        const BoutReal other = mean_side(i.x(), i.y(), 0);
+        const BoutReal coef = face_coefs[side](i.x(), i.y(), 0);
+        const BoutReal harmonic = 2.0 * std::abs(own) * std::abs(other)
+                                  / (std::abs(own) + std::abs(other) + 1e-300);
+        const BoutReal bound =
+            skew_limit
+            * std::sqrt(SQ(coef * (other - own)) + SQ(skew_smooth * harmonic * coef));
+        correction[side][i.ind] = raw * bound / std::sqrt(SQ(bound) + SQ(raw) + 1e-300);
+      }
+    }
+  }
+
   Field3D result{zeroFrom(f)};
   const auto& J = coord->J();
   const auto& dx = coord->dx();
   const auto& dy = coord->dy();
   const auto& dz = coord->dz();
+  const int nz = mesh->LocalNz;
   BOUT_FOR(i, f.getRegion("RGN_NOBNDRY")) {
     BoutReal flow = 0.0;
     for (std::size_t side = 0; side < 4; ++side) {
       // Into the cell. With upwinding a is taken from the side with the
       // larger f, where the diffusive flux comes from
-      const BoutReal gradient = face_coefs[side][i] * (f_side[side][i] - f[i]);
+      const BoutReal gradient =
+          face_coefs[side][i] * (f_side[side][i] - f[i])
+          + (correction[side].empty() ? 0.0 : correction[side][i.ind / nz]);
       const BoutReal into = upwinding
                                 ? gradient * ((gradient > 0) ? a_side[side][i] : a[i])
                                 : 0.5 * (a[i] + a_side[side][i]) * gradient;

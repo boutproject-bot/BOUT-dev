@@ -816,9 +816,10 @@ F_NR, F_NP = 3, 5
 G_CORE = 0.7  # [g] bndry_core in data/BOUT.inp
 
 
-def write_faces(name, exb=False, curl=False):
+def write_faces(name, exb=False, curl=False, skew=False):
     """A flat-cell grid file (variables us_*), with the geometry of the faces
-    for the E x B flow if asked. Returns its variables."""
+    for the E x B flow and the stencils of the correction for skewed faces if
+    asked. Returns its variables."""
     rng = np.random.default_rng(5)
     ncells = F_NR * F_NP
     cells = rng.permutation(ncells).reshape(F_NR, F_NP)
@@ -877,22 +878,82 @@ def write_faces(name, exb=False, curl=False):
         v["us_face_curl"] = np.where(
             v["us_face_kind"] == 2, 0.0, rng.random(len(faces)) - 0.5
         )
+    if skew:
+        # The difference between the two ends of each face between two cells:
+        # four cells with weights that sum to zero. One face's stencil
+        # reaches a ghost cell, so that face keeps its two-point flow
+        start, stencil, weight = [0], [], []
+        for f, kind in enumerate(v["us_face_kind"]):
+            if kind == 0:
+                around = rng.choice(ncells, 4, replace=False)
+                if f == 0:
+                    around[0] = ncells
+                w = rng.random(4) - 0.5
+                stencil.extend(around)
+                weight.extend(w - w.mean())
+            start.append(len(stencil))
+        v["us_face_viso"] = 0.5 + rng.random(len(faces))
+        v["us_face_vperp"] = 0.5 * v["us_face_viso"]
+        v["us_face_sptr"] = np.array(start)
+        v["us_face_scell"] = np.array(stencil)
+        v["us_face_sw"] = np.array(weight)
+    dims = {
+        "us_face_sptr": "us_faceptr",
+        "us_face_scell": "us_stencil",
+        "us_face_sw": "us_stencil",
+    }
     with Dataset(name, "w") as d:
         d.createDimension("us_cell", nall)
         d.createDimension("us_face", len(faces))
+        if skew:
+            d.createDimension("us_faceptr", len(faces) + 1)
+            d.createDimension("us_stencil", len(v["us_face_sw"]))
         for var, value in v.items():
-            dim = "us_face" if var.startswith("us_face") else "us_cell"
+            dim = dims.get(var, "us_face" if var.startswith("us_face") else "us_cell")
             kind = "i4" if value.dtype.kind == "i" else "f8"
             d.createVariable(var, kind, (dim,))[...] = value
     return v
 
 
-def diffusion_through_faces(v, a, g, upwind):
-    """Sum over the faces of T * a_face * (g_R - g_L) per volume, for fields
-    [cell, z] whose ghost cells hold the value on their face"""
+def skew_correction(v, g, limit=1.0, smooth=1.0):
+    """The flat-cell form's correction for skewed faces, from the mean of g
+    over z: C M / sqrt(M^2 + C^2) with M = limit sqrt(A^2 + (smooth h T)^2),
+    A the two-point term, T the coefficient and h the harmonic mean of |g|
+    in the two cells. None on faces whose stencil reaches a ghost cell."""
+    correction = np.zeros(len(v["us_face_L"]))
+    if "us_face_sptr" not in v:
+        return correction
+    mean = g.mean(axis=1)
+    start = v["us_face_sptr"]
+    for f, (left, right, coef) in enumerate(
+        zip(v["us_face_L"], v["us_face_R"], v["us_face_tiso"])
+    ):
+        around = v["us_face_scell"][start[f] : start[f + 1]]
+        if len(around) == 0 or np.any(v["us_kind"][around] != 0):
+            continue
+        raw = v["us_face_viso"][f] * np.dot(
+            v["us_face_sw"][start[f] : start[f + 1]], mean[around]
+        )
+        here, there = abs(mean[left]), abs(mean[right])
+        harmonic = 2 * here * there / (here + there)
+        bound = limit * np.hypot(
+            coef * (mean[right] - mean[left]), smooth * harmonic * coef
+        )
+        correction[f] = raw * bound / np.hypot(bound, raw)
+    return correction
+
+
+def diffusion_through_faces(v, a, g, upwind, correction=None):
+    """Sum over the faces of a_face * (T * (g_R - g_L) + correction) per
+    volume, for fields [cell, z] whose ghost cells hold the value on their
+    face"""
     result = np.zeros(a.shape)
-    for left, right, coef in zip(v["us_face_L"], v["us_face_R"], v["us_face_tiso"]):
-        gradient = coef * (g[right] - g[left])  # into L
+    if correction is None:
+        correction = np.zeros(len(v["us_face_L"]))
+    for left, right, coef, extra in zip(
+        v["us_face_L"], v["us_face_R"], v["us_face_tiso"], correction
+    ):
+        gradient = coef * (g[right] - g[left]) + extra  # into L
         if upwind:
             flow = gradient * np.where(gradient > 0, a[right], a[left])
         else:
@@ -911,7 +972,7 @@ def test_shiftedmap_faces():
     if not hasattr(shiftedmap, "recast_faces"):
         pytest.skip("zoidberg.shiftedmap has no recast_faces")
     build_and_log("ShiftedMetricMap")
-    v = write_faces("faces.nc")
+    v = write_faces("faces.nc", skew=True)
     out = shiftedmap.recast_faces("faces.nc", "faces_map.nc")
     source, boundary = out["cells"], out["boundary"]
     ncolumns = len(source) // 2
@@ -942,17 +1003,29 @@ def test_shiftedmap_faces():
 
     domain = boundary == 0
     failures = []
-    for upwind, var in ((False, "dagp"), (True, "dagp_upwind")):
-        expected = diffusion_through_faces(v, a, g, upwind)[source[domain]]
+    # The correction for skewed faces matters, and so does its bound
+    correction = skew_correction(v, g)
+    size = np.max(np.abs(diffusion_through_faces(v, a, g, False, correction)))
+    for other in (None, skew_correction(v, g, limit=1e12)):
+        change = diffusion_through_faces(
+            v, a, g, False, other
+        ) - diffusion_through_faces(v, a, g, False, correction)
+        assert np.max(np.abs(change)) > 1e-3 * size
+    for upwind, var, extra, options, ranks in (
+        (False, "dagp", correction, "", (1, 2)),
+        (True, "dagp_upwind", correction, "", (1, 2)),
+        (False, "dagp", None, " mesh:paralleltransform:skew_limit=0", (1,)),
+    ):
+        expected = diffusion_through_faces(v, a, g, upwind, extra)[source[domain]]
         size = np.max(np.abs(expected))
-        other = diffusion_through_faces(v, a, g, not upwind)[source[domain]]
+        other = diffusion_through_faces(v, a, g, not upwind, extra)[source[domain]]
         assert np.max(np.abs(expected - other)) > 0.01 * size
-        for nproc in (1, 2):
+        for nproc in ranks:
             result = run_radial(
                 f"faces_np{nproc}",
                 nproc,
                 f"MXG=0 MYG=2 NXPE={nproc} mesh:file=faces_map.nc "
-                "mesh:paralleltransform:type=shiftedmap",
+                "mesh:paralleltransform:type=shiftedmap" + options,
             )
             error = (
                 np.max(np.abs(result[var].reshape(-1, NZ)[domain] - expected)) / size

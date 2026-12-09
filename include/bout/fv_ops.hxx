@@ -14,10 +14,14 @@
 #include "bout/region.hxx"
 #include "bout/vector2d.hxx"
 
+#include <array>
 #include <functional>
 #include <map>
 #include <memory>
+#include <utility>
 #include <vector>
+
+class GlobalField3DAccess;
 
 #if BOUT_HAS_PETSC
 // From bout/petsc_operators.hxx
@@ -357,6 +361,7 @@ public:
                      Field3D& flow_zlow, bool upwinding) const override;
   Field3D operator()(const Field3D& a, const Field3D& f, bool upwinding) const override;
   Div_a_Grad_perp_FCI_shiftedmap(Mesh* mesh, BoutReal rho_s0);
+  ~Div_a_Grad_perp_FCI_shiftedmap() override;
 
   /// The mesh has the shiftedmap transform with radial neighbours
   static bool available(Mesh* mesh);
@@ -373,6 +378,13 @@ private:
   /// Transmissibility of each face over the length unit, if the grid has
   /// them: towards the inner, outer, forward and backward neighbour
   std::vector<Field3D> face_coefs;
+  /// Correction for skewed faces, if the grid has it: for each side and each
+  /// cell, the gathered cells and their weights in the difference of the
+  /// field between the two ends of the face
+  std::unique_ptr<GlobalField3DAccess> skew_gather;
+  std::array<std::vector<std::vector<std::pair<int, BoutReal>>>, 4> skew;
+  BoutReal skew_limit{1.0};
+  BoutReal skew_smooth{1.0};
   Field3D applyFaces(const Field3D& a, const Field3D& f, Field3D* flow_xlow,
                      bool upwinding) const;
   static std::map<Mesh*, std::weak_ptr<Div_a_Grad_perp_FCI>> op_cache;

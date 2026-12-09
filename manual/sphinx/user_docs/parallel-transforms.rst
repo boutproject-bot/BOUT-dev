@@ -265,6 +265,22 @@ With these ``FV::Div_a_Grad_perp`` is the sum over a cell's four faces of
 cell per radian, with the neighbours at the same z: the operator for
 fields that do not vary in z. A cell of the list that only fills the
 array is marked 4 in ``xmap_boundary``.
+
+Two values per face are not enough where the line between the two cell
+centres does not cross the face at right angles: the flux then does not
+converge as the cells get smaller. For such skewed faces the grid file can
+give, for each side and k = 0, 1, ..., a cell ``xmap_<side>_skew_<k>_x``,
+``xmap_<side>_skew_<k>_y`` and a weight ``xmap_<side>_skew_<k>_w``. Their
+weighted sum is a correction ``C`` that the operator adds to
+``coef * (f_neighbour - f)``. Usually ``C`` is the difference of ``f``
+between the two ends of the face, each end interpolated from the cells
+around it. The correction is bounded,
+``C M / sqrt(M^2 + C^2)`` with ``M = skew_limit * sqrt(A^2 + (skew_smooth * h * coef)^2)``,
+where ``A`` is the two-point term and ``h`` the harmonic mean of ``|f|``
+in the two cells; ``mesh:paralleltransform:skew_limit`` (default 1, 0
+switches the correction off) and ``skew_smooth`` (default 1) set the
+bound. The correction is taken from the average of ``f`` over z;
+variations in z keep the two-point flux.
 ``zoidberg.shiftedmap.recast_faces`` writes such a grid, and the
 ``shiftedmap`` Laplacian inversion (:ref:`sec-laplacian`) solves on it.
 
