@@ -530,7 +530,11 @@ public:
   /// @param[in] n              The advected field
   /// @param[in] f              The potential
   /// @param[in] boundary_flux  Is there flow through radial boundary faces?
-  ///                           It carries the value of n in the boundary cell
+  ///                           It carries the value of n in the boundary cell.
+  ///                           Without it the flow through these faces still
+  ///                           counts in the divergence of the flows, so the
+  ///                           correction above does not depend on it and no
+  ///                           n passes the boundary
   /// @param[in] poloidal       With the flow from the potential at one z, if
   ///                           the grid has its coefficients
   /// @param[in] limiter        Sets n on the two faces of a cell (L, R) from

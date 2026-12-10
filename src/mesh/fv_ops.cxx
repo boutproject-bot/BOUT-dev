@@ -1440,13 +1440,15 @@ Field3D ExBAdvectionShiftedMap::operator()(
     // The potential of the cell on its two z faces
     const BoutReal own_up = 0.5 * (f[i] + f[zp]);
     const BoutReal own_down = 0.5 * (f[i] + f[zm]);
-    BoutReal up = 0.0; // Flow in +z through the upper z face, per unit of n
+    BoutReal up = 0.0;     // Flow in +z through the upper z face, per unit of n
+    BoutReal up_all = 0.0; // The same with the radial boundary faces open
     for (std::size_t side = 0; side < 4; ++side) {
       const std::size_t direction = side / 2;
       const bool to_boundary = (side < 2) and (at_boundary[side][i] != 0.0);
-      if (to_boundary and not boundary_flux) {
-        continue;
-      }
+      // No flux through a closed radial boundary face, but its flow counts
+      // in the divergence of the flows below: otherwise the compression,
+      // which has the face, would carry n through it
+      const bool closed_face = to_boundary and not boundary_flux;
       const BoutReal coef = coefs[side][i];
       const BoutReal poloidal_coef = poloidal ? poloidal_coefs[side][i] : 0.0;
       const bool from_stencil = stencils and exb_ends->has(side, i.ind / nz);
@@ -1475,11 +1477,14 @@ Field3D ExBAdvectionShiftedMap::operator()(
         mine += towards[side] * half[direction][i];
         theirs -= towards[side] * half_side[direction][side][i];
       }
-      flux[side][i] = flow * ((flow > 0.0) ? mine : theirs);
+      flux[side][i] = closed_face ? 0.0 : flow * ((flow > 0.0) ? mine : theirs);
       flows[side][i] = flow;
-      up -= coef * (face_up - own_up);
+      up_all -= coef * (face_up - own_up);
+      if (not closed_face) {
+        up -= coef * (face_up - own_up);
+      }
     }
-    flow_up[i] = up;
+    flow_up[i] = up_all;
     if (second_order) {
       flux_up[i] = up * ((up > 0.0) ? n[i] + half[2][i] : n[zp] - half[2][zp]);
     } else {

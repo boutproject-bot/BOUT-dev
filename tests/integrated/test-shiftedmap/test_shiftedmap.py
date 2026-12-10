@@ -1466,14 +1466,17 @@ def exb_advection(
         stencil[side] = (total, present)
 
     own_up, own_down = 0.5 * (phi + above(phi)), 0.5 * (phi + below(phi))
-    # Out of each cell through each side: the flux of n and the flow
+    # Out of each cell through each side: the flux of n and the flow. The
+    # flows, through the closed radial boundary faces too, give the
+    # divergence that the compression replaces
     flux, flows = [zero] * 4, [zero] * 4
-    up, curvature = np.zeros(n.shape), np.zeros(n.shape)
+    up, up_all = np.zeros(n.shape), np.zeros(n.shape)
+    curvature = np.zeros(n.shape)
     dz = 2 * np.pi / NZ
     for side, name in enumerate(names):
         nb, has = sides[side][:2]
         open_face = has if boundary_flux else has & (boundary[nb] == 0)
-        coef = np.where(open_face, flat[f"xmap_{name}_exb"], 0.0)[:, None]
+        coef = np.where(has, flat[f"xmap_{name}_exb"], 0.0)[:, None]
         face_up = 0.25 * (phi + above(phi) + phi_s[side] + above(phi_s[side]))
         face_down = 0.25 * (phi + below(phi) + phi_s[side] + below(phi_s[side]))
         flow = coef * (face_up - face_down)
@@ -1482,7 +1485,7 @@ def exb_advection(
             other = beside(between, side)
             # A radial boundary cell has no neighbours along the field
             other = np.where((has & (boundary[nb] != 0))[:, None], between, other)
-            g = np.where(open_face, flat[f"xmap_{name}_exb_poloidal"], 0.0)[:, None]
+            g = np.where(has, flat[f"xmap_{name}_exb_poloidal"], 0.0)[:, None]
             two_point = dz * g * 0.5 * (between + other)
             # From the stencils: the mean of this cell's flow out and the
             # neighbour's flow in through the same face
@@ -1490,13 +1493,14 @@ def exb_advection(
             there_total, there_present = stencil[(1, 0, 3, 2)[side]]
             there = beside(there_present[:, None] * np.ones((1, NZ)), side) > 0.5
             other = np.where(there, -beside(there_total, side), total)
-            from_stencil = (present & open_face)[:, None]
+            from_stencil = (present & has)[:, None]
             flow = flow + np.where(from_stencil, dz * 0.5 * (total + other), two_point)
         mine = n + towards[side] * half[direction[side]]
         theirs = n_s[side] - towards[side] * beside(half[direction[side]], side)
-        flux[side] = flow * np.where(flow > 0, mine, theirs)
+        flux[side] = open_face[:, None] * flow * np.where(flow > 0, mine, theirs)
         flows[side] = flow
-        up -= coef * (face_up - own_up)
+        up -= open_face[:, None] * coef * (face_up - own_up)
+        up_all -= coef * (face_up - own_up)
         if "curl_z" in flat:
             curl = np.where(has, flat[f"xmap_{name}_curl"], 0.0)
             curvature += dz * curl[:, None] * 0.5 * (phi + phi_s[side])
@@ -1512,7 +1516,7 @@ def exb_advection(
     out = sum(flux) + flux_up - below(flux_up)
     if "curl_z" in flat:
         curvature += flat["curl_z"][:, None] * (own_up - own_down)
-        out += n * (curvature - (sum(flows) + up - below(up)))
+        out += n * (curvature - (sum(flows) + up_all - below(up_all)))
     return out / (flat["J"] * dz)[:, None]
 
 
@@ -1573,11 +1577,23 @@ def test_shiftedmap_exb(curvature, skew):
             flat, ncolumns, n, phi, False, True, True
         )
     size = np.max(np.abs(expected["exb"][domain]))
-    # The flow through the core faces matters, unless the flows carry no
-    # compression: then a boundary cell with the values of the cell it
-    # bounds changes nothing. The angle along the field matters.
+    # The flow through the core faces matters, with the compression too: a
+    # closed face carries no n. The angle along the field matters.
     through_core = np.max(np.abs(expected["exb"] - expected["exb_closed"])[bounded])
-    assert through_core < 1e-12 * size if curvature else through_core > 0.01 * size
+    assert through_core > 0.01 * size
+    if curvature:
+        # n times the compression less the divergence of the flows, the part
+        # that is local to the cell, is the same whether or not the core
+        # faces are open
+        plain = {var: value for var, value in flat.items() if "curl" not in var}
+        for args in ((), (True,), (True, True)):
+            local = [
+                exb_advection(flat, ncolumns, n, phi, open_core, *args)
+                - exb_advection(plain, ncolumns, n, phi, open_core, *args)
+                for open_core in (True, False)
+            ]
+            assert np.max(np.abs(local[0] - local[1])[domain]) < 1e-12 * size
+            assert np.max(np.abs(local[0])[bounded]) > 1e-3 * size
     straight = flat | {"pmap_forward_dzeta": 0.0 * flat["pmap_forward_dzeta"]}
     other = exb_advection(straight, ncolumns, n, phi, True)
     assert np.max(np.abs(other - expected["exb"])[domain]) > 1e-4 * size
