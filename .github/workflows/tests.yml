@@ -181,8 +181,9 @@ jobs:
           uv pip install -r requirements.txt
 
           # zoidberg with the unstructured grid generator (gmsh, meshio) for
-          # the unstructured FCI tests; not released yet
-          uv pip install "zoidberg[unstructured] @ git+https://github.com/boutproject-bot/zoidberg.git@5fafb251e815637203ea28cbf93967f74b8a5946"
+          # the unstructured FCI tests and the converter to lists of cells
+          # (zoidberg.shiftedmap) for test-shiftedmap; not released yet
+          uv pip install "zoidberg[unstructured] @ git+https://github.com/boutproject-bot/zoidberg.git@4fd703a615c63da0248d9ba151633184937892a7"
 
           # Put the venv in the PATH
           echo "$GITHUB_WORKSPACE/.venv/bin" >> $GITHUB_PATH

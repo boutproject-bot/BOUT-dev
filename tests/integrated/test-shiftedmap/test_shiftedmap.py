@@ -52,7 +52,6 @@
 # The conduction along the field (Div_par_K_Grad_par_mod) must also equal
 # the field-aligned one: the recast grid has g_22 at its y faces chosen so.
 
-import inspect
 import pathlib
 import shutil
 
@@ -61,6 +60,7 @@ import pytest
 from boutdata.collect import collect
 from boututils.run_wrapper import build_and_log, launch, launch_safe
 from netCDF4 import Dataset
+from zoidberg import shiftedmap
 
 NX, NY, NZ = 4, 8, 16
 TOLERANCE = 1e-12
@@ -694,9 +694,6 @@ def run_radial(name, nproc, args):
 
 
 def test_shiftedmap_radial():
-    shiftedmap = pytest.importorskip("zoidberg.shiftedmap")
-    if "radial" not in inspect.signature(shiftedmap.recast).parameters:
-        pytest.skip("zoidberg.shiftedmap.recast has no radial neighbours")
     build_and_log("ShiftedMetricMap")
     dz = 2 * np.pi / NZ
     turns = dz * (2 * np.arange(R_NX) + 3)
@@ -1002,9 +999,6 @@ def diffusion_in_z(a, g, jacobian, g33, upwind):
 def test_shiftedmap_faces():
     """Diffusion across the field on cells given by a list of faces: the
     operator equals the sum over the faces of the source mesh"""
-    shiftedmap = pytest.importorskip("zoidberg.shiftedmap")
-    if not hasattr(shiftedmap, "recast_faces"):
-        pytest.skip("zoidberg.shiftedmap has no recast_faces")
     build_and_log("ShiftedMetricMap")
     v = write_faces("faces.nc", skew=True)
     out = shiftedmap.recast_faces("faces.nc", "faces_map.nc")
@@ -1273,9 +1267,6 @@ INVERT_DC_GRAD, INVERT_AC_GRAD, INVERT_SET = 1, 2, 16
 def test_shiftedmap_laplace():
     """The inversion of the perpendicular Laplacian on a list of cells
     returns the field whose Laplacian it was given"""
-    shiftedmap = pytest.importorskip("zoidberg.shiftedmap")
-    if not hasattr(shiftedmap, "recast_faces"):
-        pytest.skip("zoidberg.shiftedmap has no recast_faces")
     build_and_log("ShiftedMetricMap")
     write_faces("faces_lap.nc", exb=True, skew=True)
     out = shiftedmap.recast_faces("faces_lap.nc", "faces_lap_map.nc")
@@ -1289,8 +1280,6 @@ def test_shiftedmap_laplace():
             for var in d.variables
             if d[var].ndim == 2
         }
-    if "xmap_forward_radial_coef" not in flat:
-        pytest.skip("zoidberg.shiftedmap.recast_faces has no radial coefficients")
     assert np.any(flat["xmap_forward_radial_coef"] != flat["xmap_forward_coef"])
     assert np.any(flat["pmap_forward_dzeta"] != 0.0)
     # Stencils of skewed faces, with the radial weights and the angles
@@ -1536,9 +1525,6 @@ def test_shiftedmap_exb(curvature, skew):
     flows carry no compression of their own and the operator adds
     n curl(b / B) . Grad(phi). With ``skew`` the poloidal flows through the
     faces between two cells come from the cells around their ends."""
-    shiftedmap = pytest.importorskip("zoidberg.shiftedmap")
-    if not hasattr(shiftedmap, "recast_faces"):
-        pytest.skip("zoidberg.shiftedmap has no recast_faces")
     build_and_log("ShiftedMetricMap")
     grid = "faces_exb_skew" if skew else "faces_exb"
     write_faces(f"{grid}.nc", exb=True, curl=curvature, skew=skew)
@@ -1553,10 +1539,7 @@ def test_shiftedmap_exb(curvature, skew):
             for var in d.variables
             if d[var].ndim == 2
         }
-    if "xmap_inner_exb" not in flat:
-        pytest.skip("zoidberg.shiftedmap.recast_faces has no E x B coefficients")
-    if curvature and "curl_z" not in flat:
-        pytest.skip("zoidberg.shiftedmap.recast_faces has no fluxes of curl(b / B)")
+    assert "xmap_inner_exb" in flat
     assert curvature == ("curl_z" in flat)
     bounded = np.where(boundary == 1)[0] - 1
 
