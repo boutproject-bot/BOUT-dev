@@ -1131,6 +1131,16 @@ FaceEnds::FaceEnds(Mesh* mesh, const std::string& weights, bool along_field,
 
 FaceEnds::~FaceEnds() = default;
 
+BoutReal FaceEnds::weightSum(std::size_t side, int cell) const {
+  BoutReal sum = 0.0;
+  if (gather) {
+    for (const auto& entry : entries[side][cell]) {
+      sum += entry.weight;
+    }
+  }
+  return sum;
+}
+
 std::vector<std::vector<BoutReal>> FaceEnds::stencilValues(const Field3D& f) const {
   std::vector<std::vector<BoutReal>> result(mesh->LocalNx * mesh->LocalNy);
   if (not gather) {
@@ -1286,20 +1296,11 @@ ExBAdvectionShiftedMap::ExBAdvectionShiftedMap(Mesh* mesh, BoutReal length_unit,
     map->radialNeighbours(here[0], unused, exb_ends_there[1]);
     exb_ends_there[2] = map->neighbourAlongField(here[3], 1);
     exb_ends_there[3] = map->neighbourAlongField(here[2], -1);
-  }
-
-  // The flux of curl(b / B) through the faces, [length / field] as well
-  Field2D along_z{mesh};
-  has_curvature = (mesh->get(along_z, "curl_z", 0.0, false) == 0);
-  if (has_curvature) {
-    curl_z = Field3D{along_z} * (field_unit / length_unit);
-    for (const auto* side : {"inner", "outer", "forward", "backward"}) {
-      Field2D flux{mesh};
-      const std::string name = fmt::format("xmap_{}_curl", side);
-      if (mesh->get(flux, name, 0.0, false) != 0) {
-        throw BoutException("ExBAdvectionShiftedMap: {} is not in the grid file", name);
+    for (std::size_t side = 0; side < 4; ++side) {
+      exb_sums[side].resize(mesh->LocalNx * mesh->LocalNy);
+      for (std::size_t cell = 0; cell < exb_sums[side].size(); ++cell) {
+        exb_sums[side][cell] = exb_ends->weightSum(side, static_cast<int>(cell));
       }
-      curls.emplace_back(Field3D{flux} * (field_unit / length_unit));
     }
   }
 }
@@ -1407,6 +1408,16 @@ Field3D ExBAdvectionShiftedMap::operator()(
   const bool stencils = poloidal and exb_ends;
   if (stencils) {
     stencil = (*exb_ends)(f);
+    // Relative to the potential on the face: the circulation along the
+    // toroidal edges of the face, less the sum of the weights times it
+    for (std::size_t side = 0; side < 4; ++side) {
+      BOUT_FOR(i, region) {
+        const BoutReal sum = exb_sums[side][i.ind / nz];
+        if (sum != 0.0) {
+          stencil[side][i] -= sum * (f[i] + (faces[side][i] * (f_side[side][i] - f[i])));
+        }
+      }
+    }
     stencil_other[0] = -neighbours(stencil[1], true, false)[0];
     stencil_other[1] = -neighbours(stencil[0], true, false)[1];
     stencil_other[2] = -neighbours(stencil[3], false, true)[2];
@@ -1420,34 +1431,24 @@ Field3D ExBAdvectionShiftedMap::operator()(
   const auto& dx = coord->dx();
   const auto& dy = coord->dy();
   const auto& dz = coord->dz();
-  // Out of each cell through each side and in +z through its upper z face:
-  // the flux of n and the flow of volume
+  // The flux of n out of each cell through each side and in +z through its
+  // upper z face
   std::vector<Field3D> flux(4);
-  std::vector<Field3D> flows(4);
   for (std::size_t side = 0; side < 4; ++side) {
     flux[side] = zeroFrom(n);
-    flows[side] = zeroFrom(n);
   }
   Field3D flux_up{zeroFrom(n)};
-  Field3D flow_up{zeroFrom(n)};
-  Field3D curvature;
-  if (has_curvature) {
-    curvature = zeroFrom(n);
-  }
   BOUT_FOR(i, region) {
     const auto zp = i.zp();
     const auto zm = i.zm();
-    // The potential of the cell on its two z faces
+    // The potential of the cell on its upper z face
     const BoutReal own_up = 0.5 * (f[i] + f[zp]);
-    const BoutReal own_down = 0.5 * (f[i] + f[zm]);
-    BoutReal up = 0.0;     // Flow in +z through the upper z face, per unit of n
-    BoutReal up_all = 0.0; // The same with the radial boundary faces open
+    BoutReal up = 0.0; // Flow in +z through the upper z face, per unit of n
     for (std::size_t side = 0; side < 4; ++side) {
       const std::size_t direction = side / 2;
       const bool to_boundary = (side < 2) and (at_boundary[side][i] != 0.0);
-      // No flux through a closed radial boundary face, but its flow counts
-      // in the divergence of the flows below: otherwise the compression,
-      // which has the face, would carry n through it
+      // No flux through a closed radial boundary face. The flow in z along
+      // its edge is the same: the z faces are inside the domain
       const bool closed_face = to_boundary and not boundary_flux;
       const BoutReal coef = coefs[side][i];
       const BoutReal poloidal_coef = poloidal ? poloidal_coefs[side][i] : 0.0;
@@ -1478,51 +1479,24 @@ Field3D ExBAdvectionShiftedMap::operator()(
         theirs -= towards[side] * half_side[direction][side][i];
       }
       flux[side][i] = closed_face ? 0.0 : flow * ((flow > 0.0) ? mine : theirs);
-      flows[side][i] = flow;
-      up_all -= coef * (face_up - own_up);
-      if (not closed_face) {
-        up -= coef * (face_up - own_up);
-      }
+      up -= coef * (face_up - own_up);
     }
-    flow_up[i] = up_all;
     if (second_order) {
       flux_up[i] = up * ((up > 0.0) ? n[i] + half[2][i] : n[zp] - half[2][zp]);
     } else {
       flux_up[i] = up * ((up > 0.0) ? n[i] : n[zp]);
     }
-    if (has_curvature) {
-      // curl(b / B) . Grad(f) from the flux of curl(b / B) through the faces:
-      // on the faces at this z the mean of the two cells (a radial boundary
-      // cell holds the value on the boundary), and through the z faces curl_z
-      curvature[i] = curl_z[i] * (own_up - own_down);
-      for (std::size_t side = 0; side < 4; ++side) {
-        const BoutReal through = curls[side][i];
-        if (through == 0.0) {
-          continue;
-        }
-        curvature[i] += dz[i] * through * 0.5 * (f[i] + f_side[side][i]);
-      }
-    }
   }
 
   // Through the backward face, where the cell is its backward neighbour's
-  // forward neighbour: that cell's flux and flow, shifted to this cell's angle
+  // forward neighbour: that cell's flux, shifted to this cell's angle
   const Field3D flux_backward = neighbours(flux[2], false, true)[3];
-  const Field3D flow_backward = neighbours(flows[2], false, true)[3];
   Field3D result{zeroFrom(n)};
   BOUT_FOR(i, region) {
     const bool paired = backward_paired[i] != 0.0;
-    BoutReal out = flux[0][i] + flux[1][i] + flux[2][i]
-                   + (paired ? -flux_backward[i] : flux[3][i]) + flux_up[i]
-                   - flux_up[i.zm()];
-    if (has_curvature) {
-      // The divergence of the flows is not that of the E x B velocity.
-      // Take it out, and put in curl(b / B) . Grad(f)
-      const BoutReal volume_out = flows[0][i] + flows[1][i] + flows[2][i]
-                                  + (paired ? -flow_backward[i] : flows[3][i])
-                                  + flow_up[i] - flow_up[i.zm()];
-      out += n[i] * (curvature[i] - volume_out);
-    }
+    const BoutReal out = flux[0][i] + flux[1][i] + flux[2][i]
+                         + (paired ? -flux_backward[i] : flux[3][i]) + flux_up[i]
+                         - flux_up[i.zm()];
     result[i] = out / (J[i] * dx[i] * dy[i] * dz[i]);
   }
   return result;

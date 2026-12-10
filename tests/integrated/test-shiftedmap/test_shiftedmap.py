@@ -812,16 +812,21 @@ def test_shiftedmap_radial():
 # the faces along the field, which are not normal to the flux surfaces.
 F_NR, F_NP = 3, 5
 G_CORE = 0.7  # [g] bndry_core in data/BOUT.inp
+P_CORE = 0.7 + 0.3 * np.cos(Z)  # [p] bndry_core
 
 
-def write_faces(name, exb=False, curl=False, skew=False):
+def write_faces(name, exb=False, skew=False, polygons=False):
     """A flat-cell grid file (variables us_*), with the geometry of the faces
     for the E x B flow and the stencils of the correction for skewed faces if
-    asked. Returns its variables."""
+    asked. With ``polygons`` the cells are quadrilaterals that share their
+    vertices (skewed, of different sizes), with the vertices of each cell:
+    the geometry of the faces, the cell centres and the ends of the faces
+    follow from them. Returns its variables."""
     rng = np.random.default_rng(5)
     ncells = F_NR * F_NP
     cells = rng.permutation(ncells).reshape(F_NR, F_NP)
     faces = []  # L, R, kind, flux, kpar, tiso
+    ends = []  # the two vertices of each face, (r, p) on the grid of vertices
     ghosts = []
 
     def ghost(kind):
@@ -836,12 +841,16 @@ def write_faces(name, exb=False, curl=False, skew=False):
                 faces.append((c, cells[r, p + 1], 0, flux, 2.0 + r + p, 0.4 + 0.1 * p))
             else:
                 faces.append((c, ghost(2), 2, flux, 0.0, 0.0))
+            ends.append(((r, p + 1), (r + 1, p + 1)))
             if p == 0:
                 faces.append((c, ghost(2), 2, -flux, 0.0, 0.0))
+                ends.append(((r, 0), (r + 1, 0)))
             if r + 1 < F_NR:
                 faces.append((cells[r + 1, p], c, 0, 0.0, 0.0, 1.0 + 0.2 * r + 0.3 * p))
+                ends.append(((r + 1, p), (r + 1, p + 1)))
             if r == 0:
                 faces.append((c, ghost(1), 1, 0.0, 0.0, 0.9 + 0.1 * p))
+                ends.append(((0, p), (0, p + 1)))
     nall = ncells + len(ghosts)
     radial = np.zeros(nall, int)
     radial[cells.ravel()] = np.repeat(np.arange(F_NR), F_NP)
@@ -856,12 +865,58 @@ def write_faces(name, exb=False, curl=False, skew=False):
     }
     for k, var in enumerate(("L", "R", "kind", "flux", "kpar", "tiso")):
         v[f"us_face_{var}"] = np.array([f[k] for f in faces])
+    if polygons:
+        # Vertices on a skewed grid, moved at random; the field runs along p
+        def vertex(r, p):
+            return r * (F_NP + 1) + p
+
+        grid_r, grid_p = np.meshgrid(
+            np.arange(F_NR + 1), np.arange(F_NP + 1), indexing="ij"
+        )
+        corner_r = 1.0 + 0.1 * grid_r + 0.02 * grid_p
+        corner_z = 0.15 * grid_p + 0.04 * grid_r + 0.01 * grid_r**2
+        corner_r = (corner_r + 0.02 * rng.random(corner_r.shape)).ravel()
+        corner_z = (corner_z + 0.02 * rng.random(corner_z.shape)).ravel()
+        v["us_vertex_R"], v["us_vertex_Z"] = corner_r, corner_z
+        rows = [
+            [vertex(r, p), vertex(r + 1, p), vertex(r + 1, p + 1), vertex(r, p + 1)]
+            for r in range(F_NR)
+            for p in range(F_NP)
+        ]
+        v["us_cell_vertices"] = np.array(rows)
+        v["us_logical"] = np.concatenate([cells.ravel(), np.arange(ncells, nall)])
+        v["us_face_v1"] = np.array([vertex(*a) for a, _ in ends])
+        v["us_face_v2"] = np.array([vertex(*b) for _, b in ends])
+        mid_r = 0.5 * (corner_r[v["us_face_v1"]] + corner_r[v["us_face_v2"]])
+        mid_z = 0.5 * (corner_z[v["us_face_v1"]] + corner_z[v["us_face_v2"]])
+        # Cell centres: the mean of the vertices; a ghost cell on its face
+        for axis, corner, mid in (("R", corner_r, mid_r), ("Z", corner_z, mid_z)):
+            v[f"us_{axis}"][cells.ravel()] = corner[np.array(rows)].mean(axis=1)
+            boundary_faces = v["us_face_kind"] != 0
+            v[f"us_{axis}"][v["us_face_R"][boundary_faces]] = mid[boundary_faces]
     v["us_face_tperp"] = 0.5 * v["us_face_tiso"]
     v["us_face_B"] = 1.5 + rng.random(len(faces))
     if exb:
         angle = 2 * np.pi * rng.random(len(faces))
         v["us_face_nR"], v["us_face_nZ"] = np.cos(angle), np.sin(angle)
         v["us_face_length"] = 0.1 + 0.2 * rng.random(len(faces))
+        if polygons:
+            # The normal from L to R, from the vertices
+            along_r = (
+                v["us_vertex_R"][v["us_face_v2"]] - v["us_vertex_R"][v["us_face_v1"]]
+            )
+            along_z = (
+                v["us_vertex_Z"][v["us_face_v2"]] - v["us_vertex_Z"][v["us_face_v1"]]
+            )
+            length = np.hypot(along_r, along_z)
+            normal_r, normal_z = along_z / length, -along_r / length
+            towards = (v["us_R"][v["us_face_R"]] - v["us_R"][v["us_face_L"]]) * normal_r
+            towards += (
+                v["us_Z"][v["us_face_R"]] - v["us_Z"][v["us_face_L"]]
+            ) * normal_z
+            v["us_face_nR"] = np.sign(towards) * normal_r
+            v["us_face_nZ"] = np.sign(towards) * normal_z
+            v["us_face_length"] = length
         v["us_face_Bp"] = 0.2 + 0.3 * rng.random(len(faces))
         angle = 2 * np.pi * rng.random(nall)
         v["us_bR"], v["us_bZ"] = 0.1 * np.cos(angle), 0.1 * np.sin(angle)
@@ -871,11 +926,12 @@ def write_faces(name, exb=False, curl=False, skew=False):
             here = v[f"us_{axis}"][v["us_face_L"]]
             there = v[f"us_{axis}"][v["us_face_R"]]
             v[f"us_face_{axis}mid"] = here + t * (there - here)
-    if curl:
-        # Flux of curl(b / B) through each face from L to R; none through a wall
-        v["us_face_curl"] = np.where(
-            v["us_face_kind"] == 2, 0.0, rng.random(len(faces)) - 0.5
-        )
+        if polygons:
+            for axis in "RZ":
+                v[f"us_face_{axis}mid"] = 0.5 * (
+                    v[f"us_vertex_{axis}"][v["us_face_v1"]]
+                    + v[f"us_vertex_{axis}"][v["us_face_v2"]]
+                )
     if skew:
         # The difference between the two ends of each face between two cells
         # and of each core face: four cells with weights that sum to zero.
@@ -903,10 +959,11 @@ def write_faces(name, exb=False, curl=False, skew=False):
         v["us_face_sptr"] = np.array(start)
         v["us_face_scell"] = np.array(stencil)
         v["us_face_sw"] = np.array(weight)
-        if exb:
-            # The ends of the faces, for the E x B flow from the stencils
-            ends = rng.permutation(2 * len(faces))
-            v["us_face_v1"], v["us_face_v2"] = ends.reshape(2, len(faces))
+        if exb and not polygons:
+            # Ends of the faces without the vertices of the cells: no E x B
+            # flows from the stencils
+            shuffled = rng.permutation(2 * len(faces))
+            v["us_face_v1"], v["us_face_v2"] = shuffled.reshape(2, len(faces))
             v["us_vertex_R"] = 0.8 + 0.3 * rng.random(2 * len(faces))
             v["us_vertex_Z"] = rng.random(2 * len(faces))
     dims = {
@@ -915,10 +972,16 @@ def write_faces(name, exb=False, curl=False, skew=False):
         "us_face_sw": "us_stencil",
         "us_vertex_R": "us_vertex",
         "us_vertex_Z": "us_vertex",
+        "us_cell_vertices": ("us_real", "us_nv"),
+        "us_logical": "us_logical",
     }
     with Dataset(name, "w") as d:
         d.createDimension("us_cell", nall)
         d.createDimension("us_face", len(faces))
+        if polygons:
+            d.createDimension("us_real", ncells)
+            d.createDimension("us_nv", 4)
+            d.createDimension("us_logical", nall)
         if skew:
             d.createDimension("us_faceptr", len(faces) + 1)
             d.createDimension("us_stencil", len(v["us_face_sw"]))
@@ -927,7 +990,8 @@ def write_faces(name, exb=False, curl=False, skew=False):
         for var, value in v.items():
             dim = dims.get(var, "us_face" if var.startswith("us_face") else "us_cell")
             kind = "i4" if value.dtype.kind == "i" else "f8"
-            d.createVariable(var, kind, (dim,))[...] = value
+            dim = dim if isinstance(dim, tuple) else (dim,)
+            d.createVariable(var, kind, dim)[...] = value
     return v
 
 
@@ -1394,9 +1458,11 @@ def exb_advection(
     the values of the boundary cells too: for each face its coefficient
     times the difference in z of the potential on the face and, with
     ``poloidal``, the coefficient of the potential at one z times its
-    difference between the ends of the face. n comes from the cell the flow
-    leaves: its value there, or with ``second_order`` its value on the face
-    from the slope of FV::MC. Written with numpy's transforms."""
+    difference between the ends of the face, or where the grid has them the
+    weighted sums over the cells around the ends less their sum of weights
+    times the potential on the face. n comes from the cell the flow leaves:
+    its value there, or with ``second_order`` its value on the face from the
+    slope of FV::MC. Written with numpy's transforms."""
     k = np.arange(NZ // 2 + 1)  # the z length is 2 pi
     boundary = flat["xmap_boundary"]
 
@@ -1437,17 +1503,19 @@ def exb_advection(
     towards = (-1.0, 1.0, 1.0, -1.0)
     # Difference of the potential between the ends of a face
     ends = [zero, zero]
+    on_face = [
+        phi + flat[f"xmap_{name}_face"][:, None] * (phi_s[side] - phi)
+        for side, name in enumerate(names)
+    ]
     if poloidal:
-        on_face = [
-            phi + flat[f"xmap_{name}_face"][:, None] * (phi_s[side] - phi)
-            for side, name in enumerate(names)
-        ]
         ends = [on_face[2] - on_face[3], on_face[1] - on_face[0]]
     # Where the grid has them, the flows from the cells around the ends of
-    # the faces, each at the angle the field line from the cell reaches
+    # the faces, each at the angle the field line from the cell reaches,
+    # relative to the potential on the face
     stencil = [(zero, np.zeros(len(n), bool))] * 4
     for side, name in enumerate(names if poloidal else ()):
         total, present = np.zeros(n.shape), np.zeros(len(n), bool)
+        weights = np.zeros(len(n))
         entry = 0
         while f"xmap_{name}_skew_{entry}_exb" in flat:
             prefix = f"xmap_{name}_skew_{entry}_"
@@ -1461,17 +1529,16 @@ def exb_advection(
                 axis=1,
             )
             total += np.where(ok, w, 0.0)[:, None] * shifted
+            weights += np.where(ok, w, 0.0)
             present |= ok
             entry += 1
-        stencil[side] = (total, present)
+        stencil[side] = (total - weights[:, None] * on_face[side], present)
 
-    own_up, own_down = 0.5 * (phi + above(phi)), 0.5 * (phi + below(phi))
-    # Out of each cell through each side: the flux of n and the flow. The
-    # flows, through the closed radial boundary faces too, give the
-    # divergence that the compression replaces
-    flux, flows = [zero] * 4, [zero] * 4
-    up, up_all = np.zeros(n.shape), np.zeros(n.shape)
-    curvature = np.zeros(n.shape)
+    own_up = 0.5 * (phi + above(phi))
+    # Out of each cell through each side: the flux of n; through a closed
+    # radial boundary face none. The flow in z is the same either way
+    flux = [zero] * 4
+    up = np.zeros(n.shape)
     dz = 2 * np.pi / NZ
     for side, name in enumerate(names):
         nb, has = sides[side][:2]
@@ -1498,12 +1565,7 @@ def exb_advection(
         mine = n + towards[side] * half[direction[side]]
         theirs = n_s[side] - towards[side] * beside(half[direction[side]], side)
         flux[side] = open_face[:, None] * flow * np.where(flow > 0, mine, theirs)
-        flows[side] = flow
-        up -= open_face[:, None] * coef * (face_up - own_up)
-        up_all -= coef * (face_up - own_up)
-        if "curl_z" in flat:
-            curl = np.where(has, flat[f"xmap_{name}_curl"], 0.0)
-            curvature += dz * curl[:, None] * 0.5 * (phi + phi_s[side])
+        up -= coef * (face_up - own_up)
     flux_up = up * np.where(up > 0, n + half[2], above(n - half[2]))
     # Through the backward face the flux of the backward neighbour, at this
     # cell's angle, where the cell is that neighbour's forward neighbour
@@ -1512,26 +1574,21 @@ def exb_advection(
     paired = has_backward & has_forward[backward]
     paired &= forward[backward] == np.arange(len(n))
     flux[3] = np.where(paired[:, None], -beside(flux[2], 3), flux[3])
-    flows[3] = np.where(paired[:, None], -beside(flows[2], 3), flows[3])
     out = sum(flux) + flux_up - below(flux_up)
-    if "curl_z" in flat:
-        curvature += flat["curl_z"][:, None] * (own_up - own_down)
-        out += n * (curvature - (sum(flows) + up_all - below(up_all)))
     return out / (flat["J"] * dz)[:, None]
 
 
-@pytest.mark.parametrize(
-    "curvature,skew", [(False, False), (True, False), (False, True)]
-)
-def test_shiftedmap_exb(curvature, skew):
+@pytest.mark.parametrize("skew", [False, True])
+def test_shiftedmap_exb(skew):
     """E x B advection on a list of cells with a coefficient for each face.
-    With the flux of curl(b / B) through the faces in the grid file, the
-    flows carry no compression of their own and the operator adds
-    n curl(b / B) . Grad(phi). With ``skew`` the poloidal flows through the
-    faces between two cells come from the cells around their ends."""
+    With ``skew`` the cells are polygons with shared vertices, and the
+    poloidal flows through the faces between two cells and the core faces
+    come from the potential at their ends relative to that on the face:
+    their divergence is then a discrete curl(b / B) . Grad(phi), the
+    compression of the flow."""
     build_and_log("ShiftedMetricMap")
     grid = "faces_exb_skew" if skew else "faces_exb"
-    write_faces(f"{grid}.nc", exb=True, curl=curvature, skew=skew)
+    write_faces(f"{grid}.nc", exb=True, skew=skew, polygons=skew)
     out = shiftedmap.recast_faces(f"{grid}.nc", f"{grid}_map.nc")
     boundary = out["boundary"]
     ncells = len(boundary)
@@ -1544,7 +1601,6 @@ def test_shiftedmap_exb(curvature, skew):
             if d[var].ndim == 2
         }
     assert "xmap_inner_exb" in flat
-    assert curvature == ("curl_z" in flat)
     bounded = np.where(boundary == 1)[0] - 1
 
     rng = np.random.default_rng(17)
@@ -1556,8 +1612,9 @@ def test_shiftedmap_exb(curvature, skew):
         0.3 * rng.normal(size=(ncells, 1)) * np.cos(m * Z + 6 * rng.random((ncells, 1)))
         for m in range(4)
     )
-    # [a] in data/BOUT.inp: no gradient into the radial boundary cells
-    phi[bounded + 1] = phi[bounded]
+    # [a] in data/BOUT.inp for n: no gradient into the radial boundary cells;
+    # [p] for the potential: P_CORE on the core boundary
+    phi[bounded + 1] = 2.0 * P_CORE - phi[bounded]
     n[bounded + 1] = n[bounded]
     with Dataset(f"{grid}_map.nc", "a") as d:
         d.createDimension("z", NZ)
@@ -1577,23 +1634,10 @@ def test_shiftedmap_exb(curvature, skew):
             flat, ncolumns, n, phi, False, True, True
         )
     size = np.max(np.abs(expected["exb"][domain]))
-    # The flow through the core faces matters, with the compression too: a
-    # closed face carries no n. The angle along the field matters.
+    # The flow through the core faces matters: a closed face carries no n.
+    # The angle along the field matters.
     through_core = np.max(np.abs(expected["exb"] - expected["exb_closed"])[bounded])
     assert through_core > 0.01 * size
-    if curvature:
-        # n times the compression less the divergence of the flows, the part
-        # that is local to the cell, is the same whether or not the core
-        # faces are open
-        plain = {var: value for var, value in flat.items() if "curl" not in var}
-        for args in ((), (True,), (True, True)):
-            local = [
-                exb_advection(flat, ncolumns, n, phi, open_core, *args)
-                - exb_advection(plain, ncolumns, n, phi, open_core, *args)
-                for open_core in (True, False)
-            ]
-            assert np.max(np.abs(local[0] - local[1])[domain]) < 1e-12 * size
-            assert np.max(np.abs(local[0])[bounded]) > 1e-3 * size
     straight = flat | {"pmap_forward_dzeta": 0.0 * flat["pmap_forward_dzeta"]}
     other = exb_advection(straight, ncolumns, n, phi, True)
     assert np.max(np.abs(other - expected["exb"])[domain]) > 1e-4 * size
@@ -1602,18 +1646,8 @@ def test_shiftedmap_exb(curvature, skew):
     ones = np.ones((1, NZ))
     still = exb_advection(flat, ncolumns, n[:, :1] * ones, phi[:, :1] * ones, True)
     turning = exb_advection(flat, ncolumns, n, phi[:, :1] * ones, True)
-    if curvature:
-        # The flows alone give no compression: for a uniform n what is left
-        # is curl(b / B) . Grad(phi), the same whatever the value of n, and
-        # it does not vanish for a potential without variation in z
-        level = exb_advection(flat, ncolumns, 0.0 * n + 1.0, phi, True)
-        double = exb_advection(flat, ncolumns, 0.0 * n + 2.0, phi, True)
-        assert np.max(np.abs(double - 2.0 * level)[domain]) < 1e-12 * size
-        assert np.max(np.abs(level[domain])) > 1e-3 * size
-        assert np.max(np.abs(still[domain])) > 1e-3 * size
-    else:
-        assert np.max(np.abs(still)) < 1e-12 * size
-        assert np.max(np.abs(np.mean(turning, axis=1))) < 1e-12 * size
+    assert np.max(np.abs(still)) < 1e-12 * size
+    assert np.max(np.abs(np.mean(turning, axis=1))) < 1e-12 * size
 
     if "exb_poloidal" in expected:
         # The flow from the potential at one z matters, and so do the slopes
@@ -1645,18 +1679,18 @@ def test_shiftedmap_exb(curvature, skew):
             )
             > 1e-3 * size
         )
-        if not curvature:
-            # Nothing leaves the closed domain: the flux through each face is
-            # opposite in the two cells, also those from the stencils and
-            # those across the shift along the field, for fields that vary
-            # in z. (With the fluxes of curl(b / B), n times the compression
-            # is added in each cell.)
-            for second_order in (False, True):
-                change = flat["J"][:, None] * exb_advection(
-                    flat, ncolumns, n, phi, False, True, second_order
-                )
-                total = np.sum(change[domain])
-                assert abs(total) < 1e-12 * np.sum(np.abs(change[domain]))
+        # Nothing leaves the closed domain: the flux through each face is
+        # opposite in the two cells, also those from the stencils and those
+        # across the shift along the field, for fields that vary in z
+        for second_order in (False, True):
+            change = flat["J"][:, None] * exb_advection(
+                flat, ncolumns, n, phi, False, True, second_order
+            )
+            total = np.sum(change[domain])
+            assert abs(total) < 1e-12 * np.sum(np.abs(change[domain]))
+        # A uniform potential moves nothing
+        uniform = exb_advection(flat, ncolumns, n, 0.0 * phi + 1.3, True, True)
+        assert np.max(np.abs(uniform[domain])) < 1e-12 * size
     if skew:
         # The stencils are there and matter, and so do their angles along
         # the field
@@ -1672,6 +1706,36 @@ def test_shiftedmap_exb(curvature, skew):
             assert (
                 np.max(np.abs(changed - expected["exb_poloidal"])[domain]) > 1e-3 * size
             )
+        # The divergence of the flows is the compression: for a uniform n and
+        # a potential without variation in z, in a cell whose faces all have
+        # stencils, minus the sum over the faces of the sum of the weights
+        # (K at the end behind less K at the end ahead) times the potential
+        # on the face. Not zero
+        level = exb_advection(
+            flat, ncolumns, 0.0 * n + 1.0, phi[:, :1] * ones, True, True
+        )
+        compression = np.zeros(ncells)
+        closed = domain.copy()
+        nb_of = stored_neighbours(flat, ncolumns)
+        for side, name in enumerate(("inner", "outer", "forward", "backward")):
+            weights, k = np.zeros(ncells), 0
+            while f"xmap_{name}_skew_{k}_exb" in flat:
+                at = flat[f"xmap_{name}_skew_{k}_x"] >= 0
+                weights += np.where(at, flat[f"xmap_{name}_skew_{k}_exb"], 0.0)
+                k += 1
+            nb, has = nb_of[side][:2]
+            on_face = phi[:, 0] + flat[f"xmap_{name}_face"] * (phi[nb, 0] - phi[:, 0])
+            compression -= weights * np.where(has, on_face, 0.0)
+            closed &= has & (weights != 0)
+        assert closed.sum() >= 4
+        compression /= flat["J"]
+        assert np.max(np.abs(level[closed] - compression[closed, None])) < 1e-12 * size
+        assert np.max(np.abs(compression[closed])) > 1e-2 * size
+        # With twice the n, twice the change
+        double = exb_advection(
+            flat, ncolumns, 0.0 * n + 2.0, phi[:, :1] * ones, True, True
+        )
+        assert np.max(np.abs(double - 2.0 * level)[domain]) < 1e-12 * size
 
     failures = []
     for nproc in (1, 2):

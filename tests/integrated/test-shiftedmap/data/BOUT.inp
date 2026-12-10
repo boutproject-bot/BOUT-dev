@@ -19,3 +19,9 @@ bndry_all = neumann
 bndry_core = dirichlet(0.7)
 bndry_sol = dirichlet(0.2)
 bndry_all = neumann
+
+# The potential of the E x B test: a value on the core boundary that varies
+# in z
+[p]
+bndry_core = dirichlet(0.7 + 0.3 * cos(z))
+bndry_all = neumann

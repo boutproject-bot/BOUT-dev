@@ -188,8 +188,10 @@ int main(int argc, char** argv) {
       Field3D phi{mesh};
       mesh->get(n, "exb_n", 0.0, false);
       mesh->get(phi, "exb_phi", 0.0, false);
+      // A potential with a value on the core boundary: the flows along its
+      // edges in z do not vanish
       n.setBoundary("a");
-      phi.setBoundary("a");
+      phi.setBoundary("p");
       mesh->communicate(n, phi);
       n.applyBoundary();
       phi.applyBoundary();

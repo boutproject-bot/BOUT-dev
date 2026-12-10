@@ -358,6 +358,8 @@ public:
   bool has(std::size_t side, int cell) const {
     return gather != nullptr and not entries[side][cell].empty();
   }
+  /// The sum of the weights of the cell's sum on this side (zero if none)
+  BoutReal weightSum(std::size_t side, int cell) const;
   /// The sums for \p f towards the inner, outer, forward and backward
   /// neighbour; zero where a cell has none
   std::array<Field3D, 4> operator()(const Field3D& f) const;
@@ -490,30 +492,29 @@ inline std::shared_ptr<Div_a_Grad_perp_FCI> Div_a_Grad_perp_FCI::create(Mesh* me
 /// difference across the flux surfaces. The grid gives the coefficients
 /// (`xmap_inner_exb_poloidal` and so on); the differences are those between
 /// the potential on two opposite faces of a cell, averaged over the two
-/// cells at the face. Where the grid gives the potential at the ends of a
-/// face as weighted sums over the cells around them
-/// (`xmap_inner_skew_<k>_exb`, `_x`, `_y` and the toroidal angle along the
-/// field line to each cell, `_dzeta`), the flow comes from these instead,
-/// for each cell at the angle the field line reaches, averaged over the two
-/// cells at the face: unlike the differences across a cell this is
-/// consistent on triangles and skewed cells.
+/// cells at the face. Where the grid gives the flow through a face from the
+/// potential at its ends (`xmap_inner_skew_<k>_exb`, `_x`, `_y` and the
+/// toroidal angle along the field line to each cell, `_dzeta`), it comes
+/// from these instead, for each cell at the angle the field line reaches:
+/// the weights give the circulation of f b / B along the two toroidal edges
+/// of the face, K2 f2 - K1 f1 with K = R Bt / B^2 and end 2 ahead going
+/// anticlockwise round the cell in (R, Z), and the operator
+/// subtracts the sum of the weights times f on the face (the cell's value
+/// plus `xmap_<side>_face` times the difference to the neighbour's),
 ///
-/// The divergence of these flows is not that of the E x B velocity. If the
-/// grid file also has the flux of curl(b / B)
-/// out of each cell through its faces (`xmap_inner_curl` and so on) and the
-/// coefficient `curl_z` of the derivative in z, the operator takes the
-/// divergence of the flows out and returns
+///     K2 (f2 - f_face) - K1 (f1 - f_face),
 ///
-///     v . Grad(n) + n curl(b / B) . Grad(f)
+/// averaged over the two cells at the face. Summed over the faces of a cell
+/// the values at the ends cancel (exactly for a potential without variation
+/// in z, which all cells see alike), and so does the circulation in z along
+/// the edges of the faces: the divergence of the flows is
 ///
-/// with curl(b / B) . Grad(f) = [sum over faces of flux * f on the face
-/// + curl_z * df/dz] / volume, f on a face being the mean of the two cells
-/// (the neighbour along the field at the angle the field line reaches). With
-/// a uniform n this is curl(b / B) . Grad(f) alone, the divergence of
-/// b x Grad(f) / B: of the diamagnetic current if f is the pressure. This
-/// correction, n times the difference of the two divergences, is local to
-/// the cell, not a flux: with it, the sum of n over the cells is not
-/// conserved where n varies.
+///     sum over faces of (K1 - K2) f_face + the flux in z
+///
+/// a discrete curl(b / B) . Grad(f), and n times it is the compression of
+/// the E x B flow, on cells of any shape. With a uniform n the operator
+/// gives this alone, the divergence of b x Grad(f) / B: of the diamagnetic
+/// current if f is the pressure.
 class ExBAdvectionShiftedMap {
 public:
   /// @param[in] mesh         A mesh with the `shiftedmap` transform
@@ -531,10 +532,8 @@ public:
   /// @param[in] f              The potential
   /// @param[in] boundary_flux  Is there flow through radial boundary faces?
   ///                           It carries the value of n in the boundary cell.
-  ///                           Without it the flow through these faces still
-  ///                           counts in the divergence of the flows, so the
-  ///                           correction above does not depend on it and no
-  ///                           n passes the boundary
+  ///                           Without it no n passes the boundary; the flows
+  ///                           through the z faces are the same
   /// @param[in] poloidal       With the flow from the potential at one z, if
   ///                           the grid has its coefficients
   /// @param[in] limiter        Sets n on the two faces of a cell (L, R) from
@@ -555,6 +554,8 @@ private:
   /// grid has them, and does the neighbour have that of the same face?
   std::unique_ptr<FaceEnds> exb_ends;
   std::vector<Field3D> exb_ends_there;
+  /// The sums of their weights, for each side and cell of the 2D region
+  std::array<std::vector<BoutReal>, 4> exb_sums;
   /// Where each face is between the two cell centres (`xmap_inner_face`,
   /// ...): one half if the grid does not say
   std::vector<Field3D> faces;
@@ -567,13 +568,6 @@ private:
   /// Is the cell the forward neighbour of its backward neighbour? Then it
   /// takes the flux through the face between them from that cell
   Field3D backward_paired;
-  /// Fluxes of curl(b / B) out through the same faces and the coefficient of
-  /// the derivative in z (`xmap_inner_curl`, ..., `curl_z`), if the grid
-  /// has them. Then the flows through the faces carry no compression of
-  /// their own: operator() returns v.Grad(n) + n curl(b / B).Grad(f)
-  bool has_curvature{false};
-  std::vector<Field3D> curls;
-  Field3D curl_z;
   /// Coefficient towards the inner, outer, forward and backward neighbour
   std::vector<Field3D> coefs;
 };

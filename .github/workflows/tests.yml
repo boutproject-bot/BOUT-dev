@@ -183,7 +183,7 @@ jobs:
           # zoidberg with the unstructured grid generator (gmsh, meshio) for
           # the unstructured FCI tests and the converter to lists of cells
           # (zoidberg.shiftedmap) for test-shiftedmap; not released yet
-          uv pip install "zoidberg[unstructured] @ git+https://github.com/boutproject-bot/zoidberg.git@4fd703a615c63da0248d9ba151633184937892a7"
+          uv pip install "zoidberg[unstructured] @ git+https://github.com/boutproject-bot/zoidberg.git@98c37a4da8318ed491a74754822aa9c1657c6274"
 
           # Put the venv in the PATH
           echo "$GITHUB_WORKSPACE/.venv/bin" >> $GITHUB_PATH
