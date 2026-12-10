@@ -879,6 +879,9 @@ Div_a_Grad_perp_FCI_shiftedmap::Div_a_Grad_perp_FCI_shiftedmap(Mesh* mesh,
                              "two-point flow is small, relative to the size of the "
                              "field (harmonic mean of |f| for positive fields)")
                         .withDefault(1.0);
+      Field2D kind{mesh};
+      mesh->get(kind, "xmap_boundary", 0.0, false);
+      map->radialNeighbours(Field3D{kind}, to_boundary_inner, to_boundary_outer);
     }
     return;
   }
@@ -1011,9 +1014,16 @@ Field3D Div_a_Grad_perp_FCI_shiftedmap::applyFaces(const Field3D& a, const Field
         if (raw == 0.0) {
           continue;
         }
+        // Towards a boundary cell (the core face) as the flat-cell form: the
+        // value on the face, which is the mean of the two, and the whole
+        // coefficient of the face, which is twice that to the boundary cell
+        const bool to_boundary =
+            side < 2
+            and (side == 0 ? to_boundary_inner : to_boundary_outer)[i] > 0.5;
         const BoutReal own = f[i];
-        const BoutReal other = f_side[side][i];
-        const BoutReal coef = face_coefs[side][i];
+        const BoutReal other =
+            to_boundary ? 0.5 * (own + f_side[side][i]) : f_side[side][i];
+        const BoutReal coef = (to_boundary ? 2.0 : 1.0) * face_coefs[side][i];
         const BoutReal size =
             (scale == Scale::positive)
                 ? 2.0 * std::abs(own) * std::abs(other)

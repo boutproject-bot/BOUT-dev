@@ -78,8 +78,8 @@ const RegisterLaplace<LaplaceShiftedMap> registerlaplaceshiftedmap(LAPLACE_SHIFT
 ///   the flux surface is the z direction: - k_z^2 g33 x;
 /// - with the stencils of the correction for skewed faces in the grid
 ///   (`xmap_<side>_skew_<k>_x`, `_y`, `_w`, `_wr`, `_dzeta`, see
-///   zoidberg.shiftedmap.recast_faces), a face between two cells also takes
-///   the difference of the field between its two ends: for the mode without
+///   zoidberg.shiftedmap.recast_faces), a face also takes the difference of
+///   the field between its two ends: for the mode without
 ///   variation the weights `_w`, as Div_a_Grad_perp_FCI_shiftedmap without
 ///   its bound (the solve is linear), and for the other modes on the faces
 ///   along the field the weights `_wr` of the radial part, each cell at the
@@ -92,7 +92,9 @@ const RegisterLaplace<LaplaceShiftedMap> registerlaplaceshiftedmap(LAPLACE_SHIFT
 /// Radial boundary cells (`xmap_boundary`): by default the solution is zero
 /// on the boundary face. With INVERT_SET the boundary cell keeps its value
 /// in x0. With INVERT_AC_GRAD (modes that vary in z) or INVERT_DC_GRAD (the
-/// mode that does not) there is no gradient across the face. The inner
+/// mode that does not) there is no gradient across the face: the boundary
+/// cell has the value of the cell it bounds, also where it is in the stencil
+/// of a skewed face. The inner
 /// boundary flags act on core and private-flux boundary cells, the outer
 /// flags on scrape-off-layer boundary cells.
 class LaplaceShiftedMap : public Laplacian {
@@ -151,6 +153,10 @@ private:
   bool noGradient(int kind, int mode) const;
   /// Does a boundary cell of this kind keep its value in x0?
   bool keepsValue(int kind) const;
+  /// The cell a boundary cell bounds, -1 if none
+  int boundedCell(int v) const {
+    return (neighbour[1][v] >= 0) ? neighbour[1][v] : neighbour[0][v];
+  }
 
   Field2D A, C, D;
   bool changed{true};

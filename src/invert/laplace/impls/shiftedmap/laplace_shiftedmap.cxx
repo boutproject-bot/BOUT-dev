@@ -312,26 +312,36 @@ void LaplaceShiftedMap::factorise() {
           add(static_cast<int>(row), row_of[v],
               weight * dcomplex(std::cos(phase), std::sin(phase)));
           diagonal -= weight;
-          // Correction for skewed faces: the cells around the face, for the
-          // modes that vary in z at the toroidal angle the field line reaches
-          const BoutReal factor = Dg[u] * c_face / (Cg[u] * volume[u]);
-          for (const auto& entry : skew[s][u]) {
-            if (row_of[entry.cell] < 0) {
-              throw BoutException("LaplaceShiftedMap: the stencil of a skewed face of "
-                                  "cell {} reaches a cell outside the domain",
-                                  u);
-            }
-            const BoutReal w = (mode == 0 or s < 2) ? entry.whole : entry.radial;
-            const BoutReal turn = (mode > 0) ? kwave * entry.angle : 0.0;
-            add(static_cast<int>(row), row_of[entry.cell],
-                factor * w * dcomplex(std::cos(turn), std::sin(turn)));
-          }
-        } else if (noGradient(kind[v], mode)) {
-          continue;
-        } else {
+        } else if (not noGradient(kind[v], mode)) {
           // The boundary cell keeps its value, or it mirrors the cell so
-          // that the solution is zero on the face
+          // that the solution is zero on the face. Without a gradient it has
+          // the cell's value
           diagonal -= keepsValue(kind[v]) ? weight : 2.0 * weight;
+        }
+        // Correction for skewed faces: the cells around the face, for the
+        // modes that vary in z at the toroidal angle the field line reaches.
+        // A boundary cell has the value it is given below, from the cell it
+        // bounds; one that keeps its value is known (see solve)
+        const BoutReal factor = Dg[u] * c_face / (Cg[u] * volume[u]);
+        for (const auto& entry : skew[s][u]) {
+          const BoutReal w = (mode == 0 or s < 2) ? entry.whole : entry.radial;
+          const BoutReal turn = (mode > 0) ? kwave * entry.angle : 0.0;
+          const dcomplex value = factor * w * dcomplex(std::cos(turn), std::sin(turn));
+          if (kind[entry.cell] == 0) {
+            add(static_cast<int>(row), row_of[entry.cell], value);
+            continue;
+          }
+          const int bounded = boundedCell(entry.cell);
+          if (bounded < 0 or row_of[bounded] < 0) {
+            throw BoutException("LaplaceShiftedMap: the stencil of a skewed face of "
+                                "cell {} reaches a cell outside the domain",
+                                u);
+          }
+          if (noGradient(kind[entry.cell], mode)) {
+            add(static_cast<int>(row), row_of[bounded], value);
+          } else if (not keepsValue(kind[entry.cell])) {
+            add(static_cast<int>(row), row_of[bounded], -value);
+          }
         }
       }
       add(static_cast<int>(row), static_cast<int>(row), diagonal);
@@ -385,20 +395,34 @@ Field3D LaplaceShiftedMap::solve(const Field3D& b, const Field3D& x0) {
     if (not mine(mode)) {
       continue;
     }
+    const BoutReal kwave = mode * TWOPI / zlength;
     PetscScalar* values = nullptr;
     BOUT_DO_PETSC(VecGetArray(rhs, &values));
     for (std::size_t row = 0; row < domain.size(); ++row) {
       const int u = domain[row];
       dcomplex value = b_modes[at(u, mode)];
       for (std::size_t s = 0; s < 4; ++s) {
-        // A boundary cell that keeps its value is known
         const int v = neighbour[s][u];
         const BoutReal coefficient = (mode == 0) ? whole[s][u] : radial[s][u];
-        if (v < 0 or coefficient == 0.0 or kind[v] == 0 or kind[v] == padding
-            or noGradient(kind[v], mode) or not keepsValue(kind[v])) {
+        if (v < 0 or coefficient == 0.0 or kind[v] == padding) {
           continue;
         }
-        value -= Dg[u] * coefficient / volume[u] * x0_modes[at(v, mode)];
+        // A boundary cell that keeps its value is known, beside the face
+        // and in the stencils of skewed faces
+        if (kind[v] != 0 and not noGradient(kind[v], mode) and keepsValue(kind[v])) {
+          value -= Dg[u] * coefficient / volume[u] * x0_modes[at(v, mode)];
+        }
+        const BoutReal c_face = (kind[v] == 0) ? 0.5 * (Cg[u] + Cg[v]) : Cg[u];
+        const BoutReal factor = Dg[u] * c_face / (Cg[u] * volume[u]);
+        for (const auto& entry : skew[s][u]) {
+          const int c = entry.cell;
+          if (kind[c] == 0 or noGradient(kind[c], mode) or not keepsValue(kind[c])) {
+            continue;
+          }
+          const BoutReal w = (mode == 0 or s < 2) ? entry.whole : entry.radial;
+          const BoutReal turn = (mode > 0) ? kwave * entry.angle : 0.0;
+          value -= factor * w * dcomplex(std::cos(turn), std::sin(turn)) * x0_modes[at(c, mode)];
+        }
       }
       values[2 * row] = value.real();
       values[(2 * row) + 1] = value.imag();
@@ -424,7 +448,7 @@ Field3D LaplaceShiftedMap::solve(const Field3D& b, const Field3D& x0) {
       if (kind[v] == 0 or kind[v] == padding) {
         continue;
       }
-      const int u = (neighbour[1][v] >= 0) ? neighbour[1][v] : neighbour[0][v];
+      const int u = boundedCell(v);
       if (u < 0) {
         continue;
       }

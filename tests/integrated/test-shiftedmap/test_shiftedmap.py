@@ -880,15 +880,20 @@ def write_faces(name, exb=False, curl=False, skew=False):
             v["us_face_kind"] == 2, 0.0, rng.random(len(faces)) - 0.5
         )
     if skew:
-        # The difference between the two ends of each face between two cells:
-        # four cells with weights that sum to zero. One face's stencil
-        # reaches a ghost cell, so that face keeps its two-point flow
+        # The difference between the two ends of each face between two cells
+        # and of each core face: four cells with weights that sum to zero.
+        # One face's stencil reaches a target (ghost cell ncells), so that
+        # face keeps its two-point flow. A core face's stencil has its own
+        # ghost cell, and so do some faces between cells
         start, stencil, weight = [0], [], []
         for f, kind in enumerate(v["us_face_kind"]):
-            if kind == 0:
+            if kind != 2:
                 around = rng.choice(ncells, 4, replace=False)
                 if f == 0:
                     around[0] = ncells
+                elif kind == 1 or f % 3 == 0:
+                    core = np.where(v["us_face_kind"] == 1)[0]
+                    around[0] = v["us_face_R"][f if kind == 1 else core[f % len(core)]]
                 w = rng.random(4) - 0.5
                 stencil.extend(around)
                 weight.extend(w - w.mean())
@@ -934,8 +939,9 @@ def skew_correction(v, g, limit=1.0, smooth=1.0, scale="positive"):
     cells around the face at that z: C M / sqrt(M^2 + C^2) with M = limit
     sqrt(A^2 + (smooth h T)^2), A the two-point term, T the coefficient and h
     the size of g in the two cells: the harmonic mean of |g| ("positive"), 1
-    ("logarithm") or the root mean square ("signed"). None on faces whose
-    stencil reaches a ghost cell. Returns [face, z]."""
+    ("logarithm") or the root mean square ("signed"). Ghost cells hold the
+    value on their face; none on faces whose stencil reaches a target (a
+    wall: here all walls are targets). Returns [face, z]."""
     correction = np.zeros((len(v["us_face_L"]), g.shape[1]))
     if "us_face_sptr" not in v:
         return correction
@@ -944,7 +950,7 @@ def skew_correction(v, g, limit=1.0, smooth=1.0, scale="positive"):
         zip(v["us_face_L"], v["us_face_R"], v["us_face_tiso"])
     ):
         around = v["us_face_scell"][start[f] : start[f + 1]]
-        if len(around) == 0 or np.any(v["us_kind"][around] != 0):
+        if len(around) == 0 or np.any(v["us_kind"][around] == 2):
             continue
         raw = v["us_face_viso"][f] * (
             v["us_face_sw"][start[f] : start[f + 1]] @ g[around]
@@ -1099,15 +1105,19 @@ def test_shiftedmap_faces():
             # The boundary cells are not evolved
             if result["not_evolved"] != F_NP * NZ:
                 failures.append(f"{nproc} rank(s): {result['not_evolved']} not evolved")
-            # The flow into each cell at the core boundary through its face
+            # The flow into each cell at the core boundary through its face,
+            # with the correction for skewed faces
             core = np.where(boundary == 1)[0] - 1
             flow = np.zeros((len(source), NZ))
-            for left, right, kind, coef in zip(
-                v["us_face_L"], v["us_face_R"], v["us_face_kind"], v["us_face_tiso"]
+            for f, (left, right, kind, coef) in enumerate(
+                zip(v["us_face_L"], v["us_face_R"], v["us_face_kind"], v["us_face_tiso"])
             ):
                 if kind == 1:
                     u = int(np.where(domain & (source == left))[0][0])
-                    flow[u] = a[left] * coef * (g[right] - g[left]) * (2 * np.pi / NZ)
+                    gradient = coef * (g[right] - g[left])
+                    if extra is not None:
+                        gradient = gradient + extra[f]
+                    flow[u] = a[left] * gradient * (2 * np.pi / NZ)
             if var == "dagp":
                 error = np.max(
                     np.abs(result["flow"].reshape(-1, NZ) - flow)[core]
@@ -1207,13 +1217,14 @@ def perpendicular_laplacian(flat, ncolumns, x, a, c, d):
             np.fft.rfft(x_ac[nb], axis=1) * np.exp(1j * k * angle[:, None]), NZ, axis=1
         )
         flow = whole[:, None] * (x_dc[nb] - x_dc) + radial[:, None] * (there - x_ac)
-        # Correction for skewed faces between two cells: the cells around the
-        # face, for the modes that vary in z at the angle the field line reaches
+        # Correction for skewed faces: the cells around the face, boundary
+        # cells too, for the modes that vary in z at the angle the field line
+        # reaches
         entry = 0
         while f"xmap_{name}_skew_{entry}_w" in flat:
             prefix = f"xmap_{name}_skew_{entry}_"
             sx = flat[prefix + "x"]
-            ok = (sx >= 0) & (sx < ncolumns) & has & cell
+            ok = (sx >= 0) & (sx < ncolumns) & has
             at = np.where(ok, 2 * sx + flat[prefix + "y"], 0).astype(int)
             w = flat[prefix + "w"]
             turn = flat.get(prefix + "dzeta", np.zeros(len(sx)))

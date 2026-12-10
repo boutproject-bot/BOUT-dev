@@ -437,6 +437,9 @@ private:
   std::unique_ptr<FaceEnds> skew;
   BoutReal skew_limit{1.0};
   BoutReal skew_smooth{1.0};
+  /// Is the inner (outer) neighbour a boundary cell (`xmap_boundary`)? Then
+  /// the bound takes the value on the face, the mean of the two
+  Field3D to_boundary_inner, to_boundary_outer;
   Field3D applyFaces(const Field3D& a, const Field3D& f, Field3D* flow_xlow,
                      bool upwinding, Scale scale) const;
   static std::map<Mesh*, std::weak_ptr<Div_a_Grad_perp_FCI>> op_cache;
