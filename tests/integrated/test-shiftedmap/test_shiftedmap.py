@@ -1303,15 +1303,16 @@ def test_shiftedmap_laplace():
     c = 0.5 + rng.random(ncells)
     c[bounded + 1] = c[bounded]  # no gradient of C into the boundary
     coef_d = 0.8 + 0.4 * rng.random(ncells)
-    # Modes 0 to 3 in z, different in each cell
+    # Modes 0 to 3 in z, different in each cell, and the mode of alternating
+    # sign (NZ / 2), whose shift along the field is real
     x = sum(
         rng.normal(size=(ncells, 1)) * np.cos(m * Z + 6 * rng.random((ncells, 1)))
         for m in range(4)
-    )
+    ) + rng.normal(size=(ncells, 1)) * np.cos(NZ // 2 * Z)
     # Values on the boundary faces for INVERT_SET
     on_face = rng.normal(size=(len(bounded), 1)) * np.cos(
         Z + 6 * rng.random((len(bounded), 1))
-    )
+    ) + rng.normal(size=(len(bounded), 1)) * np.cos(NZ // 2 * Z)
     failures = []
     for label, flags, a in (
         ("zero on the boundary face", 0, np.zeros(ncells)),

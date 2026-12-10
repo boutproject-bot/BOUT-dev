@@ -54,6 +54,20 @@
 #include <vector>
 
 namespace {
+/// The factor by which a shift by \p angle in z multiplies Fourier mode
+/// \p mode of \p nz points (wave number \p kwave). The parallel slices drop
+/// the imaginary part of the Nyquist mode of an even nz after the shift, so
+/// that mode is multiplied by the cosine alone
+dcomplex shiftFactor(int mode, int nz, BoutReal kwave, BoutReal angle) {
+  const BoutReal phase = kwave * angle;
+  if (mode == 0) {
+    return 1.0;
+  }
+  if (2 * mode == nz) {
+    return std::cos(phase);
+  }
+  return {std::cos(phase), std::sin(phase)};
+}
 constexpr std::array<const char*, 4> sides{"inner", "outer", "forward", "backward"};
 constexpr int padding = 4; ///< xmap_boundary of a cell that only fills the array
 } // namespace
@@ -308,9 +322,8 @@ void LaplaceShiftedMap::factorise() {
         const BoutReal weight = Dg[u] * coefficient * c_face / (Cg[u] * volume[u]);
         if (cell) {
           // The neighbour along the field is at another toroidal angle
-          const BoutReal phase = (mode > 0) ? kwave * angle[s][u] : 0.0;
           add(static_cast<int>(row), row_of[v],
-              weight * dcomplex(std::cos(phase), std::sin(phase)));
+              weight * shiftFactor(mode, nz, kwave, angle[s][u]));
           diagonal -= weight;
         } else if (not noGradient(kind[v], mode)) {
           // The boundary cell mirrors the cell through the value on the face:
@@ -325,8 +338,7 @@ void LaplaceShiftedMap::factorise() {
         const BoutReal factor = Dg[u] * c_face / (Cg[u] * volume[u]);
         for (const auto& entry : skew[s][u]) {
           const BoutReal w = (mode == 0 or s < 2) ? entry.whole : entry.radial;
-          const BoutReal turn = (mode > 0) ? kwave * entry.angle : 0.0;
-          const dcomplex value = factor * w * dcomplex(std::cos(turn), std::sin(turn));
+          const dcomplex value = factor * w * shiftFactor(mode, nz, kwave, entry.angle);
           if (kind[entry.cell] == 0) {
             add(static_cast<int>(row), row_of[entry.cell], value);
             continue;
@@ -418,8 +430,7 @@ Field3D LaplaceShiftedMap::solve(const Field3D& b, const Field3D& x0) {
             continue;
           }
           const BoutReal w = (mode == 0 or s < 2) ? entry.whole : entry.radial;
-          const BoutReal turn = (mode > 0) ? kwave * entry.angle : 0.0;
-          value -= 2.0 * factor * w * dcomplex(std::cos(turn), std::sin(turn))
+          value -= 2.0 * factor * w * shiftFactor(mode, nz, kwave, entry.angle)
                    * x0_modes[at(c, mode)];
         }
       }
