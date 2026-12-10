@@ -90,8 +90,9 @@ const RegisterLaplace<LaplaceShiftedMap> registerlaplaceshiftedmap(LAPLACE_SHIFT
 /// when the coefficients change and solves with the factors.
 ///
 /// Radial boundary cells (`xmap_boundary`): by default the solution is zero
-/// on the boundary face. With INVERT_SET the boundary cell keeps its value
-/// in x0. With INVERT_AC_GRAD (modes that vary in z) or INVERT_DC_GRAD (the
+/// on the boundary face. With INVERT_SET the value in x0's boundary cell is
+/// the value on the boundary face, as in BOUT++'s other Laplacians: the
+/// boundary cell mirrors the cell through it. With INVERT_AC_GRAD (modes that vary in z) or INVERT_DC_GRAD (the
 /// mode that does not) there is no gradient across the face: the boundary
 /// cell has the value of the cell it bounds, also where it is in the stencil
 /// of a skewed face. The inner

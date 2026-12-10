@@ -1308,16 +1308,23 @@ def test_shiftedmap_laplace():
         rng.normal(size=(ncells, 1)) * np.cos(m * Z + 6 * rng.random((ncells, 1)))
         for m in range(4)
     )
+    # Values on the boundary faces for INVERT_SET
+    on_face = rng.normal(size=(len(bounded), 1)) * np.cos(
+        Z + 6 * rng.random((len(bounded), 1))
+    )
     failures = []
     for label, flags, a in (
         ("zero on the boundary face", 0, np.zeros(ncells)),
-        ("value kept in the boundary cell", INVERT_SET, np.zeros(ncells)),
+        ("value set on the boundary face", INVERT_SET, np.zeros(ncells)),
         ("no gradient", INVERT_DC_GRAD + INVERT_AC_GRAD, -0.5 - rng.random(ncells)),
     ):
         expected = x.copy()
         if flags == 0:
             expected[bounded + 1] = -x[bounded]
-        elif flags != INVERT_SET:
+        elif flags == INVERT_SET:
+            # The boundary cell mirrors the cell through the value on the face
+            expected[bounded + 1] = 2 * on_face - x[bounded]
+        else:
             expected[bounded + 1] = x[bounded]
         b = perpendicular_laplacian(flat, ncolumns, expected, a, c, coef_d)
         # Each part of the operator matters far more than the tolerance
@@ -1343,6 +1350,8 @@ def test_shiftedmap_laplace():
             )
             assert np.max(np.abs(other - b)[domain]) > 1e-4 * np.max(np.abs(b[domain]))
         x0 = np.where(domain[:, None], 0.0, expected)  # only boundary values
+        if flags == INVERT_SET:
+            x0[bounded + 1] = on_face
         name = f"faces_lap_{flags}.nc"
         shutil.copy("faces_lap_map.nc", name)
         with Dataset(name, "a") as d:
