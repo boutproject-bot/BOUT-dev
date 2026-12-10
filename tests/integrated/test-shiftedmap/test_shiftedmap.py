@@ -988,6 +988,17 @@ def diffusion_through_faces(v, a, g, upwind, correction=None):
     return result
 
 
+def diffusion_in_z(a, g, jacobian, g33, upwind):
+    """Flux in toroidal angle of the field-aligned operator, per volume, for
+    fields [cell, z] on cells with a 2D metric"""
+    dz = 2 * np.pi / NZ
+    a_next, g_next = np.roll(a, -1, axis=1), np.roll(g, -1, axis=1)
+    gradient = (jacobian * g33)[:, None] * (g_next - g) / dz  # into the cell
+    a_face = np.where(gradient > 0, a_next, a) if upwind else 0.5 * (a + a_next)
+    flow = a_face * gradient
+    return (flow - np.roll(flow, 1, axis=1)) / (jacobian[:, None] * dz)
+
+
 def test_shiftedmap_faces():
     """Diffusion across the field on cells given by a list of faces: the
     operator equals the sum over the faces of the source mesh"""
@@ -1032,6 +1043,7 @@ def test_shiftedmap_faces():
             )
 
     domain = boundary == 0
+    jacobian, binormal = flat["J"][domain], flat["g33"][domain]
     failures = []
     # The correction for skewed faces matters, so does its bound, and it is
     # taken at each z (not from the mean over z)
@@ -1061,9 +1073,19 @@ def test_shiftedmap_faces():
         (False, "dagp_none", None, "", (1,)),
         (False, "dagp", None, " mesh:paralleltransform:skew_limit=0", (1,)),
     ):
+        # Across the field in toroidal angle, which matters
+        in_z = diffusion_in_z(
+            a[source[domain]], g[source[domain]], jacobian, binormal, upwind
+        )
         expected = diffusion_through_faces(v, a, g, upwind, extra)[source[domain]]
+        assert np.max(np.abs(in_z)) > 0.01 * np.max(np.abs(expected))
+        expected = expected + in_z
         size = np.max(np.abs(expected))
-        other = diffusion_through_faces(v, a, g, not upwind, extra)[source[domain]]
+        other = diffusion_through_faces(v, a, g, not upwind, extra)[
+            source[domain]
+        ] + diffusion_in_z(
+            a[source[domain]], g[source[domain]], jacobian, binormal, not upwind
+        )
         assert np.max(np.abs(expected - other)) > 0.01 * size
         for nproc in ranks:
             # One run for each number of ranks and options
@@ -1110,7 +1132,9 @@ def test_shiftedmap_faces():
             core = np.where(boundary == 1)[0] - 1
             flow = np.zeros((len(source), NZ))
             for f, (left, right, kind, coef) in enumerate(
-                zip(v["us_face_L"], v["us_face_R"], v["us_face_kind"], v["us_face_tiso"])
+                zip(
+                    v["us_face_L"], v["us_face_R"], v["us_face_kind"], v["us_face_tiso"]
+                )
             ):
                 if kind == 1:
                     u = int(np.where(domain & (source == left))[0][0])

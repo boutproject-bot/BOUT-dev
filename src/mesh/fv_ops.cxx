@@ -1061,6 +1061,23 @@ Field3D Div_a_Grad_perp_FCI_shiftedmap::applyFaces(const Field3D& a, const Field
     // The volume per radian
     result[i] = flow / (J[i] * dx[i] * dy[i]);
   }
+  if (mesh->LocalNz > 1) {
+    // Across the field in toroidal angle: each cell keeps a whole periodic
+    // line in z, so this is the z flux of the field-aligned operator
+    const auto& g33 = coord->g33();
+    BOUT_FOR(i, f.getRegion("RGN_NOBNDRY")) {
+      BoutReal flow = 0.0;
+      for (const auto& [k, sign] : {std::pair{i.zp(), 1.0}, std::pair{i.zm(), -1.0}}) {
+        const BoutReal step = (sign > 0) ? dz[i] : dz[k];
+        const BoutReal gradient =
+            0.5 * (J[i] * g33[i] + J[k] * g33[k]) * (f[k] - f[i]) / step;
+        const BoutReal a_face =
+            upwinding ? ((gradient > 0) ? a[k] : a[i]) : 0.5 * (a[i] + a[k]);
+        flow += a_face * gradient;
+      }
+      result[i] += flow / (J[i] * dz[i]);
+    }
+  }
   return result;
 }
 
