@@ -1476,9 +1476,9 @@ def exb_advection(
         stencil[side] = (total, present)
 
     own_up, own_down = 0.5 * (phi + above(phi)), 0.5 * (phi + below(phi))
-    out = np.zeros(n.shape)
-    up, down = np.zeros(n.shape), np.zeros(n.shape)
-    volume_out, curvature = np.zeros(n.shape), np.zeros(n.shape)
+    # Out of each cell through each side: the flux of n and the flow
+    flux, flows = [zero] * 4, [zero] * 4
+    up, curvature = np.zeros(n.shape), np.zeros(n.shape)
     dz = 2 * np.pi / NZ
     for side, name in enumerate(names):
         nb, has = sides[side][:2]
@@ -1504,18 +1504,25 @@ def exb_advection(
             flow = flow + np.where(from_stencil, dz * 0.5 * (total + other), two_point)
         mine = n + towards[side] * half[direction[side]]
         theirs = n_s[side] - towards[side] * beside(half[direction[side]], side)
-        out += flow * np.where(flow > 0, mine, theirs)
-        volume_out += flow
+        flux[side] = flow * np.where(flow > 0, mine, theirs)
+        flows[side] = flow
         up -= coef * (face_up - own_up)
-        down -= coef * (face_down - own_down)
         if "curl_z" in flat:
-            flux = np.where(has, flat[f"xmap_{name}_curl"], 0.0)
-            curvature += dz * flux[:, None] * 0.5 * (phi + phi_s[side])
-    out += up * np.where(up > 0, n + half[2], above(n - half[2]))
-    out -= down * np.where(down > 0, below(n + half[2]), n - half[2])
+            curl = np.where(has, flat[f"xmap_{name}_curl"], 0.0)
+            curvature += dz * curl[:, None] * 0.5 * (phi + phi_s[side])
+    flux_up = up * np.where(up > 0, n + half[2], above(n - half[2]))
+    # Through the backward face the flux of the backward neighbour, at this
+    # cell's angle, where the cell is that neighbour's forward neighbour
+    forward, has_forward = sides[2][:2]
+    backward, has_backward = sides[3][:2]
+    paired = has_backward & has_forward[backward]
+    paired &= forward[backward] == np.arange(len(n))
+    flux[3] = np.where(paired[:, None], -beside(flux[2], 3), flux[3])
+    flows[3] = np.where(paired[:, None], -beside(flows[2], 3), flows[3])
+    out = sum(flux) + flux_up - below(flux_up)
     if "curl_z" in flat:
         curvature += flat["curl_z"][:, None] * (own_up - own_down)
-        out += n * (curvature - (volume_out + up - down))
+        out += n * (curvature - (sum(flows) + up - below(up)))
     return out / (flat["J"] * dz)[:, None]
 
 
@@ -1639,15 +1646,17 @@ def test_shiftedmap_exb(curvature, skew):
             > 1e-3 * size
         )
         if not curvature:
-            # No flow leaves the closed domain: the flows through each face
-            # are opposite in the two cells, also those from the stencils.
-            # Exactly so for fields without variation in z (otherwise the
-            # upwind values of n do not pair up across the shift along the field)
-            level = exb_advection(
-                flat, ncolumns, n[:, :1] * ones, phi[:, :1] * ones, False, True
-            )
-            total = np.sum((flat["J"][:, None] * level)[domain])
-            assert abs(total) < 1e-12 * np.sum(np.abs(flat["J"][:, None] * level))
+            # Nothing leaves the closed domain: the flux through each face is
+            # opposite in the two cells, also those from the stencils and
+            # those across the shift along the field, for fields that vary
+            # in z. (With the fluxes of curl(b / B), n times the compression
+            # is added in each cell.)
+            for second_order in (False, True):
+                change = flat["J"][:, None] * exb_advection(
+                    flat, ncolumns, n, phi, False, True, second_order
+                )
+                total = np.sum(change[domain])
+                assert abs(total) < 1e-12 * np.sum(np.abs(change[domain]))
     if skew:
         # The stencils are there and matter, and so do their angles along
         # the field

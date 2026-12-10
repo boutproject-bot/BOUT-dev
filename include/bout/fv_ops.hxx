@@ -477,8 +477,11 @@ inline std::shared_ptr<Div_a_Grad_perp_FCI> Div_a_Grad_perp_FCI::create(Mesh* me
 /// on (where each face is between the two cell centres) the slopes allow for
 /// neighbours of another size.
 ///
-/// The flows through a face shared by two cells are equal and opposite for
-/// radial neighbours. No flow passes a wall or a target.
+/// The flux of n through a face shared by two cells is opposite in the two
+/// cells: radial neighbours have the same z, and a cell takes the flux
+/// through its backward face from its backward neighbour, shifted to its
+/// own angle. The shift keeps the sum over z, so the sum of n over the cells
+/// changes only through the boundaries. No flow passes a wall or a target.
 ///
 /// The potential at one z drives the rest of the E x B flow (`poloidal`),
 /// all of it for a potential without variation in z: through the faces
@@ -507,7 +510,10 @@ inline std::shared_ptr<Div_a_Grad_perp_FCI> Div_a_Grad_perp_FCI::create(Mesh* me
 /// + curl_z * df/dz] / volume, f on a face being the mean of the two cells
 /// (the neighbour along the field at the angle the field line reaches). With
 /// a uniform n this is curl(b / B) . Grad(f) alone, the divergence of
-/// b x Grad(f) / B: of the diamagnetic current if f is the pressure.
+/// b x Grad(f) / B: of the diamagnetic current if f is the pressure. This
+/// correction, n times the difference of the two divergences, is local to
+/// the cell, not a flux: with it, the sum of n over the cells is not
+/// conserved where n varies.
 class ExBAdvectionShiftedMap {
 public:
   /// @param[in] mesh         A mesh with the `shiftedmap` transform
@@ -554,6 +560,9 @@ private:
   /// cell's own values stand for the neighbour's, whatever a parallel
   /// boundary condition has put into the parallel slices
   std::vector<Field3D> ended;
+  /// Is the cell the forward neighbour of its backward neighbour? Then it
+  /// takes the flux through the face between them from that cell
+  Field3D backward_paired;
   /// Fluxes of curl(b / B) out through the same faces and the coefficient of
   /// the derivative in z (`xmap_inner_curl`, ..., `curl_z`), if the grid
   /// has them. Then the flows through the faces carry no compression of
