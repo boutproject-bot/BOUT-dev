@@ -13,3 +13,8 @@ The solution should converge to f=0, g=1.
 This is an example of a problem where many time integration
 solvers will fail (including CVODE with standard settings),
 but are quite easily solved with Backward Euler.
+
+The system is then integrated twice more with Newton's method taking one
+iteration per step (`snes_type = ksponly`), once with a finite-difference
+Jacobian matrix and once matrix-free. The timestep controller depends only
+on the number of nonlinear iterations, so both must take the same steps.

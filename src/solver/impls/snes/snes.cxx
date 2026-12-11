@@ -919,6 +919,11 @@ int SNESSolver::init() {
     }
   }
 
+  // History of the PID timestep controller, also with matrix_free: otherwise
+  // it starts from undefined values, which differ between processors
+  nl_its_prev = target_its;
+  nl_its_prev2 = target_its;
+
   if (matrix_free) {
     // Use matrix free for both operator and preconditioner
     // Calculate Jacobian matrix free using FormFunctionForDifferencing
@@ -937,8 +942,6 @@ int SNESSolver::init() {
     // Note: If the 'Amat' Jacobian is matrix free, SNESComputeJacobian
     //       always updates its reference 'u' vector every nonlinear iteration
     SNESSetLagJacobian(snes, lag_jacobian);
-    nl_its_prev = target_its;
-    nl_its_prev2 = target_its;
     PetscCall(
         SNESSetLagJacobianPersists(snes, static_cast<PetscBool>(jacobian_persists)));
     PetscCall(SNESSetLagPreconditionerPersists(
