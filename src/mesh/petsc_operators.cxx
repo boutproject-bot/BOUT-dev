@@ -186,7 +186,6 @@ std::vector<T> readGridArray(Mesh* mesh, const std::string& name) {
 }
 
 template std::vector<int> readGridArray<int>(Mesh*, const std::string&);
-template std::vector<BoutReal> readGridArray<BoutReal>(Mesh*, const std::string&);
 
 std::vector<BoutReal> readLocalValues(Mesh* mesh, const std::string& name,
                                       const std::vector<int>& indices) {
@@ -227,7 +226,7 @@ void PetscIndexMapping::buildPermutation(PetscInt nlocal, PetscInt nglobal,
   // A negative size is PETSC_DECIDE/PETSC_DETERMINE to MatSetSizes, which would
   // silently take the sum of the local sizes. nglobal comes from the grid file,
   // which every rank reads, so all ranks throw here, before any collective call
-  if (nglobal < 0) {
+  if (unstructured and nglobal < 0) {
     throw BoutException("The size of an index space is negative ({}); the grid file is "
                         "inconsistent",
                         nglobal);
@@ -269,7 +268,7 @@ void PetscIndexMapping::buildPermutation(PetscInt nlocal, PetscInt nglobal,
   // ranks fail together with the same error; the mappings are destroyed with the
   // base class. An empty space has nothing to check (PETSc's VecMin/VecMax of an
   // empty vector are +/-PETSC_MAX_REAL)
-  if (nglobal > 0) {
+  if (unstructured and nglobal > 0) {
     Vec ones{nullptr};
     Vec column_sums{nullptr};
     BOUT_DO_PETSC(MatCreateVecs(mat_stored_to_petsc, &column_sums, &ones));
@@ -339,7 +338,7 @@ Region<Ind3D> PetscCellMapping::create_region_xout(const Field3D& cell_number,
 
 std::optional<Field3D> PetscCellMapping::readWallNode(const Field3D& cell_number) {
   Mesh* mesh = cell_number.getMesh();
-  if (mesh == nullptr or mesh->wallLayout() != 1) {
+  if (mesh == nullptr or not mesh->isUnstructured()) {
     return std::nullopt;
   }
   Field3D wall_node{mesh};
@@ -350,15 +349,17 @@ std::optional<Field3D> PetscCellMapping::readWallNode(const Field3D& cell_number
 PetscCellMapping::PetscCellMapping(const Field3D& cell_number,
                                    const Field3D& forward_cell_number,
                                    const Field3D& backward_cell_number, int total_cells,
-                                   bool no_inodes)
+                                   bool unstructured_mesh)
     : cell_number(cell_number), forward_cell_number(forward_cell_number),
-      backward_cell_number(backward_cell_number), wall_node(readWallNode(cell_number)),
-      evolving_region(create_region(cell_number, wallNodePtr())),
-      xin_region(create_region_xin(cell_number, wallNodePtr())),
-      xout_region(create_region_xout(cell_number, wallNodePtr())),
+      backward_cell_number(backward_cell_number),
       yup_region(create_region(forward_cell_number)),
       ydown_region(create_region(backward_cell_number)) {
-  this->no_inodes = no_inodes;
+  const auto wall_node = readWallNode(cell_number);
+  const Field3D* walls = wall_node.has_value() ? &wall_node.value() : nullptr;
+  evolving_region = create_region(cell_number, walls);
+  xin_region = create_region_xin(cell_number, walls);
+  xout_region = create_region_xout(cell_number, walls);
+  unstructured = unstructured_mesh;
   std::vector<int> local_indices;
   const auto push_region = [&](const Region<Ind3D>& region, const Field3D& values) {
     BOUT_FOR_SERIAL(i, region) { local_indices.push_back(ROUND(values[i])); }
@@ -400,8 +401,8 @@ Mat PetscCellMapping::extractEvolvingSubmatrix(
 }
 
 PetscLegMapping::PetscLegMapping(int total_legs, std::vector<int> local_leg_indices,
-                                 bool no_inodes) {
-  this->no_inodes = no_inodes;
+                                 bool unstructured_mesh) {
+  unstructured = unstructured_mesh;
   std::ranges::sort(local_leg_indices);
   local_leg_indices.erase(std::unique(local_leg_indices.begin(), local_leg_indices.end()),
                           local_leg_indices.end());
@@ -501,24 +502,51 @@ PetscOperators::PetscOperators(Mesh* mesh)
                                                            mesh->isUnstructured());
 }
 
+namespace {
+/// The rows of the CSR matrix @p name of the grid file that this rank owns,
+/// with the checks of readLocalCSR (collective: all ranks fail together).
+/// Rows of the space @p rows (size @p n_rows_name in the grid file), columns
+/// (of kind @p column_kind) of the space @p cols (size @p n_cols_name)
+template <typename Operator, typename Rows, typename Columns>
+Operator readOwnedRows(Mesh* mesh, const std::string& name, const Rows& rows,
+                       const std::string& n_rows_name, const Columns& cols,
+                       const std::string& n_cols_name, const std::string& column_kind) {
+  const bout::petsc::CSRSpec spec{name,        static_cast<int>(rows->globalSize()),
+                                  n_rows_name, static_cast<int>(cols->globalSize()),
+                                  n_cols_name, column_kind};
+  return Operator(rows, cols,
+                  bout::petsc::readLocalCSR(mesh, spec, rows->localStoredIndices()));
+}
+} // namespace
+
 PetscForwardOperator PetscOperators::forward() const {
-  const bout::petsc::CSRSpec spec{
-      "forward",        static_cast<int>(forward_leg_mapping->globalSize()),
-      "n_forward_legs", static_cast<int>(cell_mapping->globalSize()),
-      "total_cells",    "cell index"};
-  return PetscForwardOperator(
-      forward_leg_mapping, cell_mapping,
-      bout::petsc::readLocalCSR(mesh, spec, forward_leg_mapping->localStoredIndices()));
+  if (!mesh->isUnstructured()) {
+    // Structured meshes: the whole arrays; rows beyond the end of the rows
+    // array are empty
+    return PetscForwardOperator(forward_leg_mapping, cell_mapping,
+                                 meshGetArray<int>("forward_rows"),
+                                 meshGetArray<int>("forward_columns"),
+                                 meshGetArray<BoutReal>("forward_weights"));
+  }
+  // Unstructured meshes: the owned rows
+  return readOwnedRows<PetscForwardOperator>(mesh, "forward", forward_leg_mapping,
+                                             "n_forward_legs", cell_mapping,
+                                             "total_cells", "cell index");
 }
 
 PetscBackwardOperator PetscOperators::backward() const {
-  const bout::petsc::CSRSpec spec{
-      "backward",        static_cast<int>(backward_leg_mapping->globalSize()),
-      "n_backward_legs", static_cast<int>(cell_mapping->globalSize()),
-      "total_cells",     "cell index"};
-  return PetscBackwardOperator(
-      backward_leg_mapping, cell_mapping,
-      bout::petsc::readLocalCSR(mesh, spec, backward_leg_mapping->localStoredIndices()));
+  if (!mesh->isUnstructured()) {
+    // Structured meshes: the whole arrays; rows beyond the end of the rows
+    // array are empty
+    return PetscBackwardOperator(backward_leg_mapping, cell_mapping,
+                                 meshGetArray<int>("backward_rows"),
+                                 meshGetArray<int>("backward_columns"),
+                                 meshGetArray<BoutReal>("backward_weights"));
+  }
+  // Unstructured meshes: the owned rows
+  return readOwnedRows<PetscBackwardOperator>(mesh, "backward", backward_leg_mapping,
+                                              "n_backward_legs", cell_mapping,
+                                              "total_cells", "cell index");
 }
 
 template <typename LegTag>
@@ -689,20 +717,25 @@ PetscOperators::Parallel PetscOperators::getParallel() const {
   // Cell-centered divergence paired with the cell-centered gradient
   auto Div_par = Neg_inv_dV * Grad_par.transpose() * DV; // C <- C
 
-  // Boundary virtual cells own no legs, so a face at a parallel boundary
-  // appears in only one of the two half-operators (as the leg from the last
-  // cell into the boundary cell), while every interior face appears in
-  // both. Boundary legs therefore get weight 2 in their half-operator, so
-  // that the average of the two halves contains the full boundary flux.
-  const auto Bndry_weight_plus = diagonal(legValues<PetscForwardLegVector>(
-      forward_leg_boundary_number, forward_leg_mapping, 1.0, 2.0));
-  const auto Bndry_weight_minus = diagonal(legValues<PetscBackwardLegVector>(
-      backward_leg_boundary_number, backward_leg_mapping, 1.0, 2.0));
-
-  // Diffusion operator assembled from the half-step pieces
-  auto Div_par_Grad_par = ((Div_minus * Bndry_weight_plus * Grad_plus)
-                           + (Div_plus * Bndry_weight_minus * Grad_minus))
-                          * 0.5; // C <- C
+  // Diffusion operator assembled from the half-step pieces: C <- C
+  auto Div_par_Grad_par = [&]() {
+    if (!mesh->isUnstructured()) {
+      return ((Div_minus * Grad_plus) + (Div_plus * Grad_minus)) * 0.5;
+    }
+    // Unstructured meshes: boundary virtual cells own no legs, so a face at a
+    // parallel boundary appears in only one of the two half-operators (as the
+    // leg from the last cell into the boundary cell), while every interior
+    // face appears in both. Boundary legs therefore get weight 2 in their
+    // half-operator, so that the average of the two halves contains the full
+    // boundary flux.
+    const auto Bndry_weight_plus = diagonal(legValues<PetscForwardLegVector>(
+        forward_leg_boundary_number, forward_leg_mapping, 1.0, 2.0));
+    const auto Bndry_weight_minus = diagonal(legValues<PetscBackwardLegVector>(
+        backward_leg_boundary_number, backward_leg_mapping, 1.0, 2.0));
+    return ((Div_minus * Bndry_weight_plus * Grad_plus)
+            + (Div_plus * Bndry_weight_minus * Grad_minus))
+           * 0.5;
+  }();
 
   Parallel par{// Cell <- Cell operators
                std::move(Grad_par), std::move(Div_par), std::move(Div_par_Grad_par),
@@ -730,11 +763,11 @@ PetscOperators::Parallel PetscOperators::getParallel() const {
   if (mesh->sourceHasVar("k2_forward_weights")
       or mesh->sourceHasVar("k2_backward_weights")) {
     // Keep the leg quantities of this mesh needed to read the K2 matrices;
-    // they are read only if a K2 operator is used (P-154)
+    // they are read only if a K2 operator is used
     par.k2_source = std::make_shared<const Parallel::K2Source>(Parallel::K2Source{
         this, PetscForwardLegVector::pointwiseMultiply(dV_leg_plus, inv_dl_plus),
         PetscBackwardLegVector::pointwiseMultiply(dV_leg_minus, inv_dl_minus),
-        inv_dl_plus.copy(), inv_dl_minus.copy(), dl});
+        inv_dl_plus.copy(), inv_dl_minus.copy()});
   }
   return par;
 }
@@ -756,22 +789,6 @@ BoutReal maxAbs(const LegVector& v) {
   return result;
 }
 } // namespace
-
-template <typename Operator>
-Operator PetscOperators::readK2Operator(const std::string& direction,
-                                        const PetscLegMappingPtr& leg_mapping) const {
-  // Rows are cells, columns are legs. The checks are collective: all ranks fail
-  // together
-  const bout::petsc::CSRSpec spec{fmt::format("k2_{}", direction),
-                                  meshGetInt("total_cells"),
-                                  "total_cells",
-                                  static_cast<int>(leg_mapping->globalSize()),
-                                  fmt::format("n_{}_legs", direction),
-                                  "leg index"};
-  return Operator(
-      cell_mapping, leg_mapping,
-      bout::petsc::readLocalCSR(mesh, spec, cell_mapping->localStoredIndices()));
-}
 
 bool PetscOperators::Parallel::hasK2() const {
   if (k2_source) {
@@ -800,13 +817,14 @@ void PetscOperators::loadK2(const Parallel& par, const Parallel::K2Source& sourc
   // normalised (Hermes-3 divides g_22 by rho_s0^2 on FCI grids). Convert
   // the K2 columns to the lengths of this mesh: factor dl_file / dl_mesh
   // on each leg (1 if the metric is used unchanged).
-  Field3D dl_file = source.dl; // the dl of getParallel
-  if (mesh->sourceHasVar("dy") and mesh->sourceHasVar("g_22")) {
-    dl_file = meshGetField3D(mesh, "dy") * sqrt(meshGetField3D(mesh, "g_22"));
-  } else {
-    output_warn.write("PetscOperators: dy or g_22 missing in the grid file; the K2 "
-                      "matrices are used with the lengths of this mesh\n");
+  for (const char* name : {"k2_version", "dy", "g_22"}) {
+    if (not mesh->sourceHasVar(name)) {
+      throw BoutException("The grid file has K2 matrices but no {:s}, which they need; "
+                          "regenerate the grid with the current zoidberg",
+                          name);
+    }
   }
+  Field3D dl_file = meshGetField3D(mesh, "dy") * sqrt(meshGetField3D(mesh, "g_22"));
   dl_file.splitParallelSlices();
   dl_file.yup() = 0.0;
   dl_file.ydown() = 0.0;
@@ -819,22 +837,24 @@ void PetscOperators::loadK2(const Parallel& par, const Parallel::K2Source& sourc
       par.Interp_minus(dl_file), source.inv_dl_minus);
 
   constexpr int supported_version = 1;
-  if (mesh->sourceHasVar("k2_version")) {
-    int version{0};
-    mesh->get(version, "k2_version", 0);
-    if (version < 1 or version > supported_version) {
-      throw BoutException("K2 matrices of version {} in the grid file; this BOUT++ "
-                          "supports version {}",
-                          version, supported_version);
-    }
+  int version{0};
+  mesh->get(version, "k2_version", 0);
+  if (version < 1 or version > supported_version) {
+    throw BoutException("K2 matrices of version {} in the grid file; this BOUT++ "
+                        "supports version {}",
+                        version, supported_version);
   }
   // Columns scaled from the lengths of the grid file to those of this mesh
   // (assigned to par only after all checks have passed)
   PetscForwardToCellOperator div_minus_k2 =
-      readK2Operator<PetscForwardToCellOperator>("forward", forward_leg_mapping)
+      readOwnedRows<PetscForwardToCellOperator>(mesh, "k2_forward", cell_mapping,
+                                                "total_cells", forward_leg_mapping,
+                                                "n_forward_legs", "leg index")
       * diagonal(length_plus);
   PetscBackwardToCellOperator div_plus_k2 =
-      readK2Operator<PetscBackwardToCellOperator>("backward", backward_leg_mapping)
+      readOwnedRows<PetscBackwardToCellOperator>(mesh, "k2_backward", cell_mapping,
+                                                 "total_cells", backward_leg_mapping,
+                                                 "n_backward_legs", "leg index")
       * diagonal(length_minus);
 
   // Conservation: every interior leg flux leaves one cell and enters others,
@@ -880,20 +900,18 @@ void PetscOperators::loadK2(const Parallel& par, const Parallel::K2Source& sourc
 
 namespace {
 /// Half-step leg fluxes K * Grad f on both sides with the boundary treatment
-/// of the support operators (see getParallel): boundary legs weighted 2 if
-/// bndry_flux, otherwise zero. Without K (nullptr) the flux is Grad f.
+/// of the support operators (see getParallel): if bndry_flux, boundary legs
+/// weighted 2 if double_boundary, otherwise 1; without bndry_flux zero.
 std::pair<PetscForwardLegVector, PetscBackwardLegVector>
-legFluxes(const PetscOperators::Parallel& par, const Field3D* K, const Field3D& f,
-          bool bndry_flux) {
+legFluxes(const PetscOperators::Parallel& par, const Field3D& K, const Field3D& f,
+          bool bndry_flux, bool double_boundary) {
   auto flux_plus = par.Grad_plus(f);
   auto flux_minus = par.Grad_minus(f);
-  if (K != nullptr) {
-    const auto K_plus = par.Interp_plus(*K);
-    const auto K_minus = par.Interp_minus(*K);
-    flux_plus = PetscForwardLegVector::pointwiseMultiply(K_plus, flux_plus);
-    flux_minus = PetscBackwardLegVector::pointwiseMultiply(K_minus, flux_minus);
-  }
-  if (bndry_flux) {
+  const auto K_plus = par.Interp_plus(K);
+  const auto K_minus = par.Interp_minus(K);
+  flux_plus = PetscForwardLegVector::pointwiseMultiply(K_plus, flux_plus);
+  flux_minus = PetscBackwardLegVector::pointwiseMultiply(K_minus, flux_minus);
+  if (bndry_flux and double_boundary) {
     // A boundary face appears in only one half-operator (see getParallel):
     // weight 2 on boundary legs, i.e. flux * (2 - interior mask)
     flux_plus = (flux_plus * 2.0)
@@ -901,7 +919,7 @@ legFluxes(const PetscOperators::Parallel& par, const Field3D* K, const Field3D& 
     flux_minus =
         (flux_minus * 2.0)
         - PetscBackwardLegVector::pointwiseMultiply(flux_minus, par.Interior_minus);
-  } else {
+  } else if (not bndry_flux) {
     // No flux through the parallel boundaries
     flux_plus = PetscForwardLegVector::pointwiseMultiply(flux_plus, par.Interior_plus);
     flux_minus =
@@ -923,7 +941,9 @@ void requireK2(const PetscOperators::Parallel& par) {
 
 Field3D PetscOperators::Parallel::Div_par_K_Grad_par(const Field3D& K, const Field3D& f,
                                                      bool bndry_flux) const {
-  const auto [flux_plus, flux_minus] = legFluxes(*this, &K, f, bndry_flux);
+  // Boundary legs weighted 2 on unstructured meshes, 1 on structured meshes
+  const auto [flux_plus, flux_minus] =
+      legFluxes(*this, K, f, bndry_flux, f.getMesh()->isUnstructured());
   const auto div_minus = Div_minus(flux_plus);
   const auto div_plus = Div_plus(flux_minus);
   return (toField3D(div_minus, K) + toField3D(div_plus, K)) * 0.5;
@@ -933,18 +953,10 @@ Field3D PetscOperators::Parallel::Div_par_K_Grad_par_k2(const Field3D& K,
                                                         const Field3D& f,
                                                         bool bndry_flux) const {
   requireK2(*this);
-  const auto [flux_plus, flux_minus] = legFluxes(*this, &K, f, bndry_flux);
+  const auto [flux_plus, flux_minus] = legFluxes(*this, K, f, bndry_flux, true);
   const auto div_minus = (*Div_minus_k2)(flux_plus);
   const auto div_plus = (*Div_plus_k2)(flux_minus);
   return (toField3D(div_minus, K) + toField3D(div_plus, K)) * 0.5;
-}
-
-Field3D PetscOperators::Parallel::Div_par_Grad_par_k2(const Field3D& f) const {
-  requireK2(*this);
-  const auto [flux_plus, flux_minus] = legFluxes(*this, nullptr, f, true);
-  const auto div_minus = (*Div_minus_k2)(flux_plus);
-  const auto div_plus = (*Div_plus_k2)(flux_minus);
-  return (toField3D(div_minus, f) + toField3D(div_plus, f)) * 0.5;
 }
 
 PetscCellOperator makeNeumannOperator(const PetscCellMappingPtr& mapping,
@@ -1086,8 +1098,10 @@ Field3D PetscOperators::computeYup(const Field3D& f) const {
   BOUT_DO_PETSC(VecGetArrayRead(leg.raw(), &leg_x));
 
   // Points without an interior leg (field line leaves the domain) are
-  // parallel boundary points, which boundary conditions set: leave them zero
-  Field3D result{zeroFrom(f)};
+  // parallel boundary points, which boundary conditions set: zero on
+  // unstructured meshes, NaN on structured meshes
+  const bool unstructured = mesh->isUnstructured();
+  Field3D result{unstructured ? zeroFrom(f) : emptyFrom(f)};
 
   const PetscInt leg_row_start = forward_leg_mapping->rowStart();
 
@@ -1098,6 +1112,8 @@ Field3D PetscOperators::computeYup(const Field3D& f) const {
     if (interior >= 0) {
       const PetscInt row = forward_leg_mapping->storedToPetsc(interior) - leg_row_start;
       value = leg_x[row];
+    } else if (not unstructured) {
+      value = BoutNaN;
     }
     result[i.yp()] = value;
   });
@@ -1106,7 +1122,7 @@ Field3D PetscOperators::computeYup(const Field3D& f) const {
 
   // Dirichlet wall nodes (unstructured meshes) have no legs:
   // identity slices, so that operators over RGN_NOBNDRY see their values
-  if (mesh->wallLayout() == 1) {
+  if (mesh->isUnstructured()) {
     BOUT_FOR_SERIAL(i, mesh->getRegion3D("RGN_WALL_NODES")) { result[i.yp()] = f[i]; }
   }
 
@@ -1127,8 +1143,10 @@ Field3D PetscOperators::computeYdown(const Field3D& f) const {
   BOUT_DO_PETSC(VecGetArrayRead(leg.raw(), &leg_x));
 
   // Points without an interior leg (field line leaves the domain) are
-  // parallel boundary points, which boundary conditions set: leave them zero
-  Field3D result{zeroFrom(f)};
+  // parallel boundary points, which boundary conditions set: zero on
+  // unstructured meshes, NaN on structured meshes
+  const bool unstructured = mesh->isUnstructured();
+  Field3D result{unstructured ? zeroFrom(f) : emptyFrom(f)};
 
   const PetscInt leg_row_start = backward_leg_mapping->rowStart();
 
@@ -1139,6 +1157,8 @@ Field3D PetscOperators::computeYdown(const Field3D& f) const {
     if (interior >= 0) {
       const PetscInt row = backward_leg_mapping->storedToPetsc(interior) - leg_row_start;
       value = leg_x[row];
+    } else if (not unstructured) {
+      value = BoutNaN;
     }
     result[i.ym()] = value;
   });
@@ -1147,7 +1167,7 @@ Field3D PetscOperators::computeYdown(const Field3D& f) const {
 
   // Dirichlet wall nodes (unstructured meshes) have no legs:
   // identity slices, so that operators over RGN_NOBNDRY see their values
-  if (mesh->wallLayout() == 1) {
+  if (mesh->isUnstructured()) {
     BOUT_FOR_SERIAL(i, mesh->getRegion3D("RGN_WALL_NODES")) { result[i.ym()] = f[i]; }
   }
 

@@ -105,11 +105,8 @@ PetscCellOperator unstructuredCoupling(Mesh* mesh, int parallel_hops) {
   }
 
   if (mesh->sourceHasVar("dagp_us_div_rows")) {
-    const auto perpendicular =
-        std::dynamic_pointer_cast<FV::Div_a_Grad_perp_FCI_unstructured>(
-            FV::Div_a_Grad_perp_FCI::create(mesh, 1.0));
-    ASSERT0(perpendicular != nullptr);
-    const auto perpendicular_coupling = perpendicular->coupling();
+    const auto perpendicular_coupling =
+        FV::Div_a_Grad_perp_FCI_unstructured::create(mesh, 1.0)->coupling();
     coupling = coupling + perpendicular_coupling + perpendicular_coupling.transpose();
   }
   return coupling;

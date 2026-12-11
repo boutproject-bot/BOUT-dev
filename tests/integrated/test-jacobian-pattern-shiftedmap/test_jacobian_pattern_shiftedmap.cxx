@@ -14,13 +14,13 @@
 
 class JacobianPattern : public PhysicsModel {
   Field3D n, T;
-  std::shared_ptr<FV::Div_a_Grad_perp_FCI> perpendicular;
+  std::shared_ptr<FV::Div_a_Grad_perp_FCI_shiftedmap> perpendicular;
 
 protected:
   int init(bool UNUSED(restarting)) override {
     solver->add(n, "n");
     solver->add(T, "T");
-    perpendicular = FV::Div_a_Grad_perp_FCI::create(mesh, 1.0);
+    perpendicular = FV::Div_a_Grad_perp_FCI_shiftedmap::create(mesh, 1.0);
     return 0;
   }
 

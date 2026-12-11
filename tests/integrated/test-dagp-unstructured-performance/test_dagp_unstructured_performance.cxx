@@ -1,4 +1,4 @@
-// Cost of the unstructured perpendicular operator Div_a_Grad_perp_FCI
+// Cost of the unstructured perpendicular operator Div_a_Grad_perp_FCI_unstructured
 // (time per call). See test_dagp_unstructured_performance.py.
 
 #include "bout/bout.hxx"
@@ -21,7 +21,7 @@ int main(int argc, char** argv) {
     mesh->communicate(f, a);
 
     const int ncalls = Options::root()["ncalls"].withDefault(200);
-    const auto dagp = FV::Div_a_Grad_perp_FCI::create(mesh, 1.0);
+    const auto dagp = FV::Div_a_Grad_perp_FCI_unstructured::create(mesh, 1.0);
     Field3D flow_R;
     Field3D flow_Z;
     Field3D result = (*dagp)(a, f, flow_R, flow_Z, false); // warm-up

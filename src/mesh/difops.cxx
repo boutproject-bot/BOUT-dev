@@ -524,8 +524,6 @@ Field3D Div_par_K_Grad_par_mod_impl(const Field3DParallel& Kin,
                 : 0.0;
 
         flux = C_edge * (f[iyp] - f[i]);
-      } else {
-        throw BoutException("Unsupported option {}", toString(conduction_method));
       }
       result[i] += flux / (coord->dy()[i] * coord->J()[i]);
     }

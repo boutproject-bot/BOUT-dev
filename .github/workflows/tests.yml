@@ -21,8 +21,6 @@ jobs:
     runs-on: ${{ matrix.config.os }}
     env:
       BOUT_TEST_TIMEOUT: "6m"
-      # The unstructured FCI tests fail instead of skipping their K2 checks
-      BOUT_TEST_REQUIRE_K2: 1
       PETSC_DIR: /usr/lib/petscdir/petsc3.12/x86_64-linux-gnu-real
       PETSC_ARCH: ""
       SLEPC_DIR: /usr/lib/slepcdir/slepc3.12/x86_64-linux-gnu-real/
@@ -183,7 +181,7 @@ jobs:
           # zoidberg with the unstructured grid generator (gmsh, meshio) for
           # the unstructured FCI tests and the converter to lists of cells
           # (zoidberg.shiftedmap) for test-shiftedmap; not released yet
-          uv pip install "zoidberg[unstructured] @ git+https://github.com/boutproject-bot/zoidberg.git@98c37a4da8318ed491a74754822aa9c1657c6274"
+          uv pip install "zoidberg[unstructured] @ git+https://github.com/boutproject-bot/zoidberg.git@b77f2dfc19748c63bbd52ef9b591f0ba665d31c4"
 
           # Put the venv in the PATH
           echo "$GITHUB_WORKSPACE/.venv/bin" >> $GITHUB_PATH

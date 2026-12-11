@@ -7,3 +7,9 @@ bout_add_integrated_test(
   REQUIRES zoidberg_unstructured_FOUND
   PROCESSORS 2
 )
+
+# Slower than the other integrated tests: 10 minutes, as the
+# @pytest.mark.timeout of the test
+if(TEST test_petsc_operators_unstructured)
+  set_tests_properties(test_petsc_operators_unstructured PROPERTIES TIMEOUT 600)
+endif()

@@ -560,7 +560,8 @@ PrecomputedInterpolation::interpolate(const Field3D& fin,
   f.yup() = 0.0;
   f.ydown() = 0.0;
   // Points whose field line leaves the domain have no interior leg; they
-  // are parallel boundary points (zero here), which boundary conditions set
+  // are parallel boundary points (zero on unstructured meshes, NaN on
+  // structured meshes), which boundary conditions set
   return (y_offset == 1) ? op->computeYup(f) : op->computeYdown(f);
 #else
   throw BoutException("PrecomputedInterpolation requires PETSc");

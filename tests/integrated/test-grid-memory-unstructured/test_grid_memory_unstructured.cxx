@@ -52,7 +52,7 @@ int main(int argc, char** argv) {
     if (operators) {
       par->hasK2();
       stage("k2");
-      const auto dagp = FV::Div_a_Grad_perp_FCI::create(mesh, 1.0);
+      const auto dagp = FV::Div_a_Grad_perp_FCI_unstructured::create(mesh, 1.0);
       stage("dagp");
 #if defined(__GLIBC__)
       // Memory that is not used any more but not returned to the system: kept by

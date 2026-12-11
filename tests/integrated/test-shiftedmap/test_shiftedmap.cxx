@@ -131,7 +131,7 @@ int main(int argc, char** argv) {
       Field3D flow_ylow;
       dump["conduction"] = Div_par_K_Grad_par_mod(a, g, flow_ylow, false);
       if (FV::Div_a_Grad_perp_FCI_shiftedmap::available(mesh)) {
-        const auto dagp = FV::Div_a_Grad_perp_FCI::create(mesh, 1.0);
+        const auto dagp = FV::Div_a_Grad_perp_FCI_shiftedmap::create(mesh, 1.0);
         Field3D flow_xlow;
         Field3D flow_zlow;
         dump["dagp"] = (*dagp)(a, g, flow_xlow, flow_zlow, false);
@@ -139,7 +139,7 @@ int main(int argc, char** argv) {
         dump["dagp_upwind"] = (*dagp)(a, g, true);
         // The other scales of the bound on the correction for skewed faces
         using Scale = FV::Div_a_Grad_perp_FCI_shiftedmap::Scale;
-        const auto& list = dynamic_cast<const FV::Div_a_Grad_perp_FCI_shiftedmap&>(*dagp);
+        const auto& list = *dagp;
         dump["dagp_logarithm"] = list(a, g, nullptr, false, Scale::logarithm);
         dump["dagp_signed"] = list(a, g, nullptr, false, Scale::signed_);
         dump["dagp_none"] = list(a, g, nullptr, false, Scale::none);

@@ -1,5 +1,6 @@
 // Refusals on unstructured meshes: loads the mesh and the FCI maps, then
-// does one action that some meshes or options refuse. See runtest.
+// does one action that some meshes or options refuse. See
+// test_fci_refusals_unstructured.py.
 
 #include "bout/bout.hxx"
 #include "bout/coordinates.hxx"
@@ -18,11 +19,12 @@ int main(int argc, char** argv) {
   BoutInitialise(argc, argv);
   {
     using bout::globals::mesh;
-    const auto action = Options::root()["action"]
-                            .doc("none, integrate (integrateParallelSlices), dagp "
-                                 "or upwind (Div_a_Grad_perp_FCI without and with "
-                                 "upwinding)")
-                            .withDefault<std::string>("none");
+    const auto action =
+        Options::root()["action"]
+            .doc("none, integrate (integrateParallelSlices), dagp, upwind "
+                 "or flows (Div_a_Grad_perp_FCI_unstructured without and with "
+                 "upwinding, and with the flows)")
+            .withDefault<std::string>("none");
     // Creates the parallel transform (FCI maps)
     mesh->getCoordinates();
     Field3D f = FieldFactory::get()->create3D("f", Options::getRoot(), mesh);
@@ -31,8 +33,13 @@ int main(int argc, char** argv) {
     if (action == "integrate") {
       mesh->getCoordinates()->getParallelTransform().integrateParallelSlices(f);
     } else if (action == "dagp" or action == "upwind") {
-      const auto dagp = FV::Div_a_Grad_perp_FCI::create(mesh, 1.0);
+      const auto dagp = FV::Div_a_Grad_perp_FCI_unstructured::create(mesh, 1.0);
       const Field3D result = (*dagp)(f, f, action == "upwind");
+    } else if (action == "flows") {
+      const auto dagp = FV::Div_a_Grad_perp_FCI_unstructured::create(mesh, 1.0);
+      Field3D flow_R;
+      Field3D flow_Z;
+      const Field3D result = (*dagp)(f, f, flow_R, flow_Z, false);
     } else if (action != "none") {
       throw BoutException("Unknown action '{}'", action);
     }
